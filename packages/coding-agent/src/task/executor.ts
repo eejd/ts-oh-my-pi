@@ -116,6 +116,7 @@ import {
 import { type ConfiguredThinkingLevel } from "../utils/render-utils";
 import type { ContextFileEntry, ToolSession } from "../tools";
 import { resolveEvalBackends } from "../tools/eval-backends";
+import { ExactToolCeiling, ExactToolScopeError, type ExactToolScopeSpec, normalizeExactToolNames, resolveExactMcpOrigins, assertExactMcpOriginsUnchanged } from "../tools/exact-tool-scope";
 import { isIrcEnabled } from "../irc/messaging";
 import { LIST_STATUS_ORDER } from "../irc/irc-types";
 import { DEFAULT_PEER_ROSTER_LIMIT } from "../irc/irc-types";
@@ -803,6 +804,11 @@ export const SUBAGENT_WARNING_EMPTY_MESSAGE = "SYSTEM WARNING: Subagent ended wi
 export function usesYield(outputSchema: unknown): boolean {
 	return outputSchema !== undefined;
 }
+/** Exact roles always use the structured task protocol. */
+export function runUsesYield(agent: Pick<AgentDefinition, "toolScope">, outputSchema: unknown): boolean {
+	return agent.toolScope === "exact" || usesYield(outputSchema);
+}
+
 
 /** Build a schema_violation outcome — surfaced as a non-zero exit so callers treat it as a failure. */
 function buildSchemaViolationOutcome(
@@ -1262,6 +1268,7 @@ export function followMCPTools(
 	mcpManager: MCPManagerApi,
 	view: MCPToolView,
 	reservedNames?: ReadonlySet<string>,
+	ceiling?: ExactToolCeiling,
 ): MCPToolFollower {
 	const { scope, grants, onClose } = view;
 	let opened: boolean;
@@ -1274,10 +1281,16 @@ export function followMCPTools(
 	}
 	let session: MCPToolFollowerSession | undefined;
 	let pending = false;
+	const proxyTools = (): CustomTool[] => {
+		const tools = createMCPProxyTools(mcpManager, scope);
+		if (!ceiling) return tools;
+		assertExactMcpOriginsUnchanged(Object.fromEntries(ceiling.mcpOrigins), tools);
+		return tools.filter(tool => ceiling.admitsCustomTool(tool));
+	};
 	let scheduled = false;
 	const refresh = (target: MCPToolFollowerSession): Promise<void> => {
 		pending = false;
-		const proxies = createMCPProxyTools(mcpManager, scope);
+		const proxies = proxyTools();
 		return target.refreshMCPTools(
 			reservedNames?.size ? proxies.filter(tool => !reservedNames.has(tool.name)) : proxies,
 		);
@@ -1302,7 +1315,7 @@ export function followMCPTools(
 	});
 	return {
 		scope,
-		proxyTools: () => createMCPProxyTools(mcpManager, scope),
+		proxyTools,
 		bind(next) {
 			session = next;
 			next.addDisposer(() => {
@@ -3376,7 +3389,7 @@ async function finalizeRunResult(args: FinalizeRunArgs): Promise<SingleResult> {
 	// A structured run finalizes from its yield (falling back to the run's
 	// output); a message-result run is exactly its final report turn, never
 	// the narration of earlier turns.
-	const structured = usesYield(args.outputSchema);
+	const structured = runUsesYield(args.agent, args.outputSchema);
 	let rawOutput = structured ? monitor.rawOutput() : (monitor.lastReportTurnText() ?? "");
 	const yieldItems = recordedYields(progress);
 	// Breadcrumb the synchronous yield-payload shaping (O(rawOutput)) so a block
@@ -4122,7 +4135,7 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 				// A focused-user result can complete without a registered wake job;
 				// enqueue its delivery without reserving an execution slot.
 				const messageResult =
-					(userPrompted || ownerPrompted) && !usesYield(options.outputSchema) && result?.outputPath !== undefined;
+					(userPrompted || ownerPrompted) && !runUsesYield(agent, options.outputSchema) && result?.outputPath !== undefined;
 				if (messageResult && !wakeJob && ownerId && session.asyncJobManager && result) {
 					const text = formatTaskResultSummary(result, { totalDurationMs: result.durationMs });
 					try {
@@ -4531,7 +4544,7 @@ async function driveFollowUpTurn(
 	// ordinary contract so the wake cannot consume pooled items, wait it out,
 	// then reinstall and reattach for the retry.
 	let attemptUnsubscribe = monitor.attach(session);
-	const structured = usesYield(options.outputSchema);
+	const structured = runUsesYield(agent, options.outputSchema);
 	// As in a first run: this turn's monitor would take a wake turn's answer
 	// (or its `yield`) as this turn's result, so non-parent wakes wait for it.
 	const releaseIrcWakes = session.holdIrcWakes();
@@ -4894,6 +4907,7 @@ function createWarmSubagentReviver(capture: WarmReviveCapture): AgentReviver {
 						onClose: recordMCPToolGrants(id),
 					},
 					explicitSubagentToolNames(capture.spec),
+					capture.spec.options.toolScope ? new ExactToolCeiling(capture.spec.options.toolScope) : undefined,
 				)
 			: undefined;
 		let revived: AgentSession;
@@ -4979,7 +4993,8 @@ function createWarmSubagentReviver(capture: WarmReviveCapture): AgentReviver {
  * read from `options.settings`; a call without settings runs here.
  */
 export async function runSubprocess(options: ExecutorOptions): Promise<SingleResult> {
-	const pool = isMainThread() && options.settings ? subagentWorkerPool(options.settings) : undefined;
+	const pool = isMainThread() && options.settings && options.agent.toolScope !== "exact"
+		? subagentWorkerPool(options.settings) : undefined;
 	return pool ? runSubprocessPlaced(pool, options, runSubprocessOnThisThread) : runSubprocessOnThisThread(options);
 }
 
@@ -5026,7 +5041,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 		onProgress,
 	} = options;
 	const cleanupGraceMs = options.cleanupGraceMs ?? TASK_ABORT_CLEANUP_GRACE_MS;
-	const structured = usesYield(outputSchema);
+	const structured = runUsesYield(agent, outputSchema);
 	const startTime = Date.now();
 	// Set by the session's onFirstChatDispatch hook the first time the agent
 	// loop dispatches a chat request to the provider — the launch-complete boundary.
@@ -5104,11 +5119,14 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 	const childDepth = parentDepth + 1;
 	const restrictToolNames = options.restrictToolNames === true;
 	const atMaxDepth = maxRecursionDepth >= 0 && childDepth >= maxRecursionDepth;
+	const exactScope = agent.toolScope === "exact";
 
 	// Add tools if specified. Unstructured runs never get `yield`, even when
 	// the frontmatter lists it.
 	let toolNames: string[] | undefined;
-	if (agent.tools) {
+	if (exactScope) {
+		toolNames = normalizeExactToolNames(agent.tools, agent.name);
+	} else if (agent.tools) {
 		toolNames = structured ? agent.tools : agent.tools.filter(name => name !== "yield");
 		// Auto-include task tool if spawns defined but task not in tools
 		if (agent.spawns !== undefined && !toolNames.includes("task") && !atMaxDepth) {
@@ -5119,7 +5137,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 	if (atMaxDepth && toolNames?.includes("task")) {
 		toolNames = toolNames.filter(name => name !== "task");
 	}
-	if (toolNames?.includes("exec")) {
+	if (!exactScope && toolNames?.includes("exec")) {
 		const backends = resolveEvalBackends({ settings } as ToolSession);
 		const expanded = toolNames.filter(name => name !== "exec");
 		if (backends.python || backends.js) expanded.push("eval");
@@ -5132,6 +5150,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 	// Restricted sessions own their explicit list and are never widened.
 	if (
 		toolNames &&
+		!exactScope &&
 		!options.restrictToolNames &&
 		!toolNames.includes("wait") &&
 		(toolNames.includes("task") || toolNames.includes("bash"))
@@ -5529,7 +5548,15 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			}
 
 			const enableMCP = !restrictToolNames && (options.enableMCP ?? true);
-			const mcpManager = enableMCP ? options.mcpManager : undefined;
+			const mcpManager = enableMCP || exactScope ? options.mcpManager : undefined;
+			let toolScope: ExactToolScopeSpec | undefined;
+			if (exactScope && toolNames) {
+				if (options.customTools?.length) throw new ExactToolScopeError(`Agent "${agent.name}" has an exact tool scope; custom tool injection is not permitted.`);
+				toolScope = {
+					names: toolNames,
+					mcpOrigins: resolveExactMcpOrigins(toolNames, mcpManager?.getTools(options.mcpToolScope) ?? []),
+				};
+			}
 
 			if (options.parentTelemetry && subagentAgentIdentity) {
 				const parentTelemetryHandle = resolveTelemetry(
@@ -5590,6 +5617,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					outputSchema,
 					outputSchemaMode: options.outputSchemaMode,
 					restrictToolNames,
+					toolScope,
 					requireYieldTool: structured,
 					contextFiles: options.contextFiles,
 					noContextFiles: options.noContextFiles,
@@ -5600,9 +5628,9 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					workspaceTree: options.workspaceTree,
 					rules: options.rules,
 					extensionRoots: options.extensionRoots,
-					preloadedExtensionPaths: restrictToolNames ? [] : options.preloadedExtensionPaths,
+					preloadedExtensionPaths: restrictToolNames || exactScope ? [] : options.preloadedExtensionPaths,
 					preloadedPreparedExtensions: options.preloadedPreparedExtensions,
-					preloadedCustomToolPaths: restrictToolNames ? [] : options.preloadedCustomToolPaths,
+					preloadedCustomToolPaths: restrictToolNames || exactScope ? [] : options.preloadedCustomToolPaths,
 					hasUI: false,
 					prewalk,
 					spawns: spawnsEnv,
@@ -5669,6 +5697,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 							onClose: recordMCPToolGrants(id),
 						},
 						explicitSubagentToolNames(sessionSpec),
+						toolScope ? new ExactToolCeiling(toolScope) : undefined,
 					)
 				: undefined;
 			let session: AgentSession;
@@ -5766,10 +5795,9 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 				// createAgentSession was returning.
 				if (runRef.status === "aborted") monitor.requestAbort("signal");
 			}
-			// Todos are parent-owned bookkeeping and stripped from subagents —
-			// except under prewalk, whose plan nudge + todo gate require the
-			// subagent to commit its own todo list before the hand-off.
-			const isParentOwnedTool = (name: string): boolean => !prewalk && name === "todo";
+			// Exact roles retain explicitly declared tools; ordinary children keep
+			// the existing parent-owned todo restriction outside prewalk.
+			const isParentOwnedTool = (name: string): boolean => !exactScope && !prewalk && name === "todo";
 			if (sessionFile !== null) {
 				const reviveCapture: WarmReviveCapture = {
 					sessionFile,
@@ -5777,7 +5805,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					perCallModel: perCallModelGrants !== undefined,
 					settings: captureSubagentSettings(settings, subagentSettings),
 					parentArtifactManager: options.parentArtifactManager,
-					keepTodo: prewalk !== undefined,
+					keepTodo: exactScope || prewalk !== undefined,
 					wake: wakeOptions,
 					agentName: agent.name,
 					pendingCacheCandidate: undefined,
@@ -5842,6 +5870,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 				outputSchema,
 				outputSchemaMode: options.outputSchemaMode,
 				restrictToolNames: restrictToolNames || undefined,
+				...(toolScope ? { toolScope: "exact" as const, toolScopeMcpOrigins: toolScope.mcpOrigins } : undefined),
 				// Isolated runs are never revivable (worktree merged + cleaned):
 				// stamp the contract so cold revival leaves them transcript-only
 				// even when the workspace was retained for recovery.

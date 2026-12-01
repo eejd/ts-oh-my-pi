@@ -56,6 +56,7 @@ import { AstEditTool } from "./ast-edit";
 import { AstGrepTool } from "./ast-grep";
 import { BashTool } from "./bash";
 import { type BuiltinToolName, type HiddenToolName, normalizeToolName, normalizeToolNames } from "./builtin-names";
+import type { ExactToolCeiling } from "./exact-tool-scope";
 import { type CheckpointState, CheckpointTool, type CompletedRewindState, RewindTool } from "./checkpoint";
 import { ContextNotesTool, NewContextTool } from "./context-notes";
 import { DebugTool } from "./debug";
@@ -314,6 +315,8 @@ export interface ToolSession {
 	 * required yield tool). Suppresses automatic tool-set expansion.
 	 */
 	restrictToolNames?: boolean;
+	/** Exact role registry ceiling; suppresses automatic tool expansion. */
+	toolCeiling?: ExactToolCeiling;
 	/** Task recursion depth (0 = top-level, 1 = first child, etc.) */
 	taskDepth?: number;
 	/**
@@ -688,7 +691,7 @@ async function buildBuiltinToolPlan(
 	toolNames?: string[],
 	resolveAutoFind?: CreateToolsOptions["resolveAutoFind"],
 ): Promise<BuiltinToolPlan> {
-	const restrictToolNames = session.restrictToolNames === true;
+	const restrictToolNames = session.restrictToolNames === true || session.toolCeiling !== undefined;
 	const includeYield = session.requireYieldTool === true;
 	const enableLsp = session.enableLsp ?? true;
 	const requestedTools = restrictToolNames
@@ -737,7 +740,7 @@ async function buildBuiltinToolPlan(
 	// the sister tool so a one-sided frontmatter `tools:` entry still works.
 	// Unlike the AST/auto-learn convenience auto-includes below, this is a
 	// safety pairing — it applies to restricted sessions too.
-	if (requestedTools && cfgCheckpointEnabled.get(session.settings)) {
+	if (requestedTools && !session.toolCeiling && cfgCheckpointEnabled.get(session.settings)) {
 		if (requestedTools.includes("checkpoint") && !requestedTools.includes("rewind")) {
 			requestedTools.push("rewind");
 		} else if (requestedTools.includes("rewind") && !requestedTools.includes("checkpoint")) {
@@ -922,7 +925,7 @@ export async function createTools(
 	toolNames?: string[],
 	options?: CreateToolsOptions,
 ): Promise<Tool[]> {
-	const restrictToolNames = session.restrictToolNames === true;
+	const restrictToolNames = session.restrictToolNames === true || session.toolCeiling !== undefined;
 	const { requestedTools, names } = await buildBuiltinToolPlan(session, toolNames, options?.resolveAutoFind);
 	const allTools: Record<string, ToolFactory> = { ...BUILTIN_TOOLS, ...HIDDEN_TOOLS };
 	const baseEntries = names.map(name => [name, allTools[name]] as const);
@@ -947,7 +950,7 @@ export async function createTools(
 	for (const tool of tools) toolRegistry.set(tool.name, tool);
 	// Same schemas as the parent's runtime-installed vibe tools, so the clone's
 	// request keeps the parent's cached tool prefix.
-	if (session.advertiseVibeTools) {
+	if (session.advertiseVibeTools && !session.toolCeiling) {
 		// Lazy, like the vibe-mode activation in sdk.ts: only vibe sessions and their clones need it.
 		const { createVibeTools } = require("./vibe") as typeof VibeTools;
 		for (const tool of createVibeTools(session)) {

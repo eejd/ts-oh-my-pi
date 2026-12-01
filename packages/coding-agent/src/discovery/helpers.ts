@@ -212,6 +212,7 @@ export interface ParsedAgentFields {
 	description: string;
 	tools?: string[];
 	spawns?: string[] | "*";
+	toolScope?: "exact";
 	model?: string[];
 	output?: unknown;
 	thinkingLevel?: ConfiguredThinkingLevel;
@@ -247,6 +248,10 @@ export function parseAgentFields(frontmatter: Record<string, unknown>): ParsedAg
 	if (normalizedName === MAIN_AGENT_RULE_NAME || normalizedName === SUB_AGENT_RULE_NAME) {
 		return null;
 	}
+	if (frontmatter.toolScope !== undefined &&
+		(frontmatter.toolScope !== "exact" || !Array.isArray(frontmatter.tools))) return null;
+	const toolScope = frontmatter.toolScope === "exact" ? "exact" : undefined;
+
 
 	// Only absent or null tools select defaults; malformed restrictions must not widen access.
 	const rawTools = frontmatter.tools;
@@ -275,8 +280,10 @@ export function parseAgentFields(frontmatter: Record<string, unknown>): ParsedAg
 		spawns = parseArrayOrCSV(frontmatter.spawns);
 	}
 
-	// Backward compat: infer spawns: "*" when tools includes "task"
-	if (spawns === undefined && tools?.includes("task")) {
+	// Exact roles never infer wildcard spawn authority.
+	if (toolScope === "exact") {
+		spawns ??= [];
+	} else if (spawns === undefined && tools?.includes("task")) {
 		spawns = "*";
 	}
 
@@ -313,6 +320,7 @@ export function parseAgentFields(frontmatter: Record<string, unknown>): ParsedAg
 		description,
 		tools,
 		spawns,
+		...(toolScope ? { toolScope } : undefined),
 		model,
 		output,
 		thinkingLevel,

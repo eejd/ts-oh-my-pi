@@ -15,7 +15,7 @@ import {
 } from "../config/model-resolver";
 import { formatModelRoleAlias } from "../config/model-roles";
 import type { Settings } from "../config/settings";
-import { MCPManager } from "../mcp/manager";
+import { MCPManager, type MCPManagerApi } from "../mcp/manager";
 import { initializeExtensions } from "../modes/runtime-init";
 import type { AsyncJobManagerApi } from "../async";
 import type { PreparedExtension } from "../extensibility/extensions/types";
@@ -46,6 +46,8 @@ import {
 	subagentRetryFallbackRole,
 	usesYield,
 } from "./executor";
+import { isMCPToolName } from "../tools/builtin-names";
+import { assertExactMcpOriginsUnchanged, ExactToolCeiling, ExactToolScopeError, type ExactToolScopeSpec, normalizeExactToolNames } from "../tools/exact-tool-scope";
 import { isCompletionProbeEnabled } from "./completion-probe";
 import { discoverAgents, getAgent } from "./discovery";
 import {
@@ -71,6 +73,7 @@ export interface PersistedSubagentReviveContext {
 	settings: Settings;
 	/** LSP policy of the top-level session; revived subagents inherit it rather than defaulting on. */
 	enableLsp: boolean;
+	mcpManager?: MCPManagerApi;
 	/**
 	 * Shared event bus feeding RPC/collab subagent subscriptions. Passed through
 	 * to the wake-turn monitor so an IRC send to a cold-revived subagent emits
@@ -118,7 +121,16 @@ export interface PersistedReviveSpec {
 	readonly enableLsp: boolean;
 	readonly eventBus: EventBus | undefined;
 	readonly subagentEventBus: EventBus | undefined;
+	readonly exactScope?: ExactToolScopeSpec;
+	readonly mcpManager?: MCPManagerApi;
 }
+/** Older read-only sessions could persist a synthetic write transport, not a write grant. */
+function revivedToolNamesOf(init: PersistedSessionInit): string[] {
+	return init.readOnly === true && init.tools.includes("write")
+		? init.tools.filter(name => name !== "write")
+		: init.tools;
+}
+
 
 /**
  * Durable agent definition name (`scout`, `reviewer`, …) of a persisted subagent.
@@ -149,6 +161,7 @@ export function persistedAgentDefinition(displayName: string, init: PersistedSes
 		description: "",
 		systemPrompt: init.systemPrompt.join("\n\n"),
 		source: "user",
+		toolScope: init.toolScope,
 	};
 }
 
@@ -180,6 +193,7 @@ export function createPersistedSubagentReviverFactory(
 		// is gone (isolated/merged worktree, moved dir): leave it transcript-only
 		// (history://) rather than resurrect a wrong or broken session.
 		if (!peek?.init) return undefined;
+		const persistedInit = peek.init;
 		// Isolated runs are never resumable: their worktree is merged + cleaned,
 		// and the parent was told messaging is impossible. A retained workspace
 		// (capture/persist failure) still exists on disk and would pass the cwd
@@ -204,6 +218,7 @@ export function createPersistedSubagentReviverFactory(
 			parentId = registry.get(parentId)?.parentId;
 		}
 		return async expectedRef => {
+			const exactScope = await resolveExactRevivalScope(ctx, persistedInit, revivedToolNamesOf(persistedInit));
 			// Live root state is read per revive, so a later `/new` or cwd move is followed.
 			const root = ctx.session;
 			const spec: PersistedReviveSpec = {
@@ -226,9 +241,11 @@ export function createPersistedSubagentReviverFactory(
 				enableLsp: ctx.enableLsp,
 				eventBus: ctx.eventBus,
 				subagentEventBus: ctx.subagentEventBus,
+				exactScope,
+				mcpManager: exactScope ? ctx.mcpManager : undefined,
 			};
 			// Worker mode: a revival is placed like a fresh spawn (main thread or a worker).
-			const pool = subagentWorkerPool(ctx.settings);
+			const pool = exactScope ? undefined : subagentWorkerPool(ctx.settings);
 			return pool
 				? revivePersistedPlaced(pool, spec, expectedRef, revivePersistedSubagent)
 				: revivePersistedSubagent(spec, expectedRef);
@@ -405,7 +422,7 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 	// A restricted persisted contract must not consult process-global MCP
 	// state: same-name MCP tools are untrusted capability sources.
 	const restrictToolNames = init.restrictToolNames === true;
-	const mcpManager = restrictToolNames ? undefined : MCPManager.instance();
+	const mcpManager = spec.exactScope ? spec.mcpManager : restrictToolNames ? undefined : MCPManager.instance();
 	// Subscribe before minting proxies so a manager change during startup is replayed on bind.
 	// The revived session reopens its own view from the grants its record kept. A record restored from
 	// its transcript has none, so that view opens from the owner's, as in a new process.
@@ -414,12 +431,12 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 				scope: reopened.getSessionId(),
 				grants: expectedRef.history?.mcpToolGrants,
 				onClose: recordMCPToolGrants(ref.id),
-			})
+			}, undefined, spec.exactScope ? new ExactToolCeiling(spec.exactScope) : undefined)
 		: undefined;
-	const mcpProxyTools = mcpFollower?.proxyTools() ?? [];
 
 	let session: AgentSession;
 	try {
+		const mcpProxyTools = mcpFollower?.proxyTools() ?? [];
 		({ session } = await createAgentSession({
 			cwd: spec.root.sessionManager.getCwd(),
 			costGate: spec.costGate,
@@ -457,14 +474,15 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 				: {}),
 			expectedAgentRef: expectedRef,
 			taskDepth,
-			toolNames: init.tools,
+			toolNames: revivedToolNamesOf(init),
 			// The persisted enabled set includes tool commands: keep them as commands,
 			// or they come back as top-level tools and change the replayed tool list.
 			mountedToolNames: init.mountedTools,
 			outputSchema: init.outputSchema,
 			outputSchemaMode: init.outputSchemaMode,
 			restrictToolNames: restrictToolNames || undefined,
-			requireYieldTool: usesYield(init.outputSchema),
+			toolScope: spec.exactScope,
+			requireYieldTool: usesYield(init.outputSchema) || spec.exactScope !== undefined,
 			systemPrompt: () => [...init.systemPrompt],
 			// Inherit current owner policy, never extension authority from a transcript.
 			extensionRoots: spec.extensionRoots,
@@ -474,7 +492,7 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 			spawns: init.spawns ?? "",
 			hasUI: false,
 			enableLsp: restrictToolNames ? false : spec.enableLsp,
-			...(restrictToolNames
+			...(restrictToolNames && !spec.exactScope
 				? {
 						enableIrc: false,
 						enableMCP: false,
@@ -491,6 +509,7 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 		}));
 	} catch (error) {
 		mcpFollower?.dispose();
+		await reopened.close();
 		throw error;
 	}
 	// A per-call worker runs only on its exact saved model, never a similarly named survivor.
@@ -515,7 +534,7 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 	// Clamp the active set to the persisted list: createAgentSession's
 	// `alwaysInclude` can re-add non-defaultInactive extension/custom tools
 	// the original run didn't carry. Unknown/missing names are ignored.
-	await session.setActiveToolsByName([...init.tools, ...session.getMountedToolCommandNames()]);
+	await session.setActiveToolsByName([...revivedToolNamesOf(init), ...session.getMountedToolCommandNames()]);
 	// The yield tool's schema carries the last batch's items; the replayed prefix must match it.
 	if (init.workPoolYieldItems) await session.setWorkPoolYieldItems(init.workPoolYieldItems);
 	// Wire the extension runtime exactly as the live executor does. Without
@@ -550,4 +569,41 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 		artifactsDir: path.dirname(sessionFile),
 	});
 	return session;
+}
+
+/** Revalidate persisted authority against the current role and trusted MCP manager. */
+export async function resolveExactRevivalScope(
+	ctx: PersistedSubagentReviveContext,
+	init: PersistedSessionInit,
+	revivedToolNames: readonly string[],
+): Promise<ExactToolScopeSpec | undefined> {
+	const roots = ctx.session.effectiveExtensionRoots;
+	const discovery = await discoverAgents(ctx.session.sessionManager.getCwd(), undefined, roots);
+	const current = init.agent ? discovery.agents.find(candidate => candidate.name === init.agent) : undefined;
+	const governedNow = current?.toolScope === "exact";
+	if (init.toolScope !== "exact") {
+		if (governedNow) throw new ExactToolScopeError(`Cannot revive subagent "${init.agent}": session predates exact tool-scope enforcement. Restart it.`);
+		return undefined;
+	}
+	if (!current || !governedNow) throw new ExactToolScopeError(`Cannot revive subagent "${init.agent}": current definition is not exact. Restart it.`);
+	const declared = new Set(normalizeExactToolNames(current.tools, current.name));
+	const widened = revivedToolNames.filter(name => !declared.has(name));
+	if (widened.length) throw new ExactToolScopeError(`Cannot revive subagent "${init.agent}": persisted tools exceed the current declaration (${widened.join(", ")}). Restart it.`);
+	const allowedSpawns = current.spawns === "*" ? "*" : (current.spawns ?? []);
+	const persistedSpawns = init.spawns ?? "";
+	if (persistedSpawns !== "" && allowedSpawns !== "*") {
+		const permitted = new Set(allowedSpawns);
+		if (persistedSpawns === "*" || persistedSpawns.split(",").some(name => !permitted.has(name))) {
+			throw new ExactToolScopeError(`Cannot revive subagent "${init.agent}": persisted spawn scope exceeds the declaration. Restart it.`);
+		}
+	}
+	const origins = init.toolScopeMcpOrigins ?? {};
+	const mcpNames = revivedToolNames.filter(isMCPToolName);
+	if (mcpNames.some(name => origins[name] === undefined)) throw new ExactToolScopeError(`Cannot revive subagent "${init.agent}": missing verified MCP origins. Restart it.`);
+	const selectedOrigins = Object.fromEntries(mcpNames.map(name => [name, origins[name]]));
+	if (mcpNames.length) {
+		if (!ctx.mcpManager) throw new ExactToolScopeError(`Cannot revive subagent "${init.agent}": no trusted MCP manager. Restart it.`);
+		assertExactMcpOriginsUnchanged(selectedOrigins, ctx.mcpManager.getTools());
+	}
+	return { names: [...revivedToolNames], mcpOrigins: selectedOrigins };
 }

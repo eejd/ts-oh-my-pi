@@ -45,7 +45,8 @@ import { buildOutputValidator } from "../tools/output-schema-validator";
 import { trackLateCleanup } from "../utils/late-cleanup";
 import { type DiscoveryResult, discoverAgents, getAgent } from "./discovery";
 import { renderStepPrompts } from "./steps";
-import { type ExecutorOptions, runSubprocess, type SubagentToolResult, usesYield } from "./executor";
+import { type ExecutorOptions, runSubprocess, runUsesYield, type SubagentToolResult } from "./executor";
+import { normalizeExactToolNames } from "../tools/exact-tool-scope";
 import {
 	applyEligibleNestedPatches,
 	type IsolationContext,
@@ -218,7 +219,7 @@ export interface EffectiveSubagentPolicy {
 	oauthAccountPools?: OAuthAccountPools;
 	/** Absent for a per-call `model`: a requested model that cannot run fails instead of falling back to the parent's. */
 	parentActiveModelPattern?: string;
-	/** Whether the child gets the `yield` tool: exactly when {@link schema} resolved one (see {@link usesYield}). */
+	/** Whether the child uses the structured task protocol. */
 	structured: boolean;
 	/** Present for a per-call `model`: every model the child sends to must stay approved by these grants. */
 	perCallModelGrants?: PerCallModelGrants;
@@ -319,7 +320,17 @@ function resolveSchema(
 	return { schema: undefined, source: "none", mode, outputSchemaOverridesAgent: false };
 }
 
-function createPlanModeAgent(agent: AgentDefinition): AgentDefinition {
+export function createPlanModeAgent(agent: AgentDefinition): AgentDefinition {
+	if (agent.toolScope === "exact") {
+		const declared = new Set(agent.tools ?? []);
+		return {
+			...agent,
+			systemPrompt: `${planModeSubagentPrompt}\n\n${agent.systemPrompt}`,
+			tools: [...PLAN_MODE_TOOLS].filter(tool => declared.has(tool)),
+			spawns: [],
+			prewalk: undefined,
+		};
+	}
 	const tools = [...PLAN_MODE_TOOLS, ...(agent.tools ?? []).filter(tool => tool === "ast_grep")];
 	return {
 		...agent,
@@ -524,14 +535,24 @@ export async function resolveEffectiveSubagentPolicy(
 			`Agent "${agentName}" is disabled in settings. Enable it via /agents, or use a different agent type.${enabled.length > 0 ? ` Available: ${enabled.join(", ")}` : ""}`,
 		);
 	}
+	if (agent.toolScope === "exact") {
+		try {
+			normalizeExactToolNames(agent.tools, agent.name);
+		} catch (error) {
+			throw new StructuredSubagentError("preflight", error instanceof Error ? error.message : String(error));
+		}
+		if (request.customTools?.length) {
+			throw new StructuredSubagentError("preflight", `Agent "${agent.name}" has an exact tool scope; custom tool injection is not permitted.`);
+		}
+	}
 	const effectiveAgent = planMode ? createPlanModeAgent(agent) : agent;
 	// An agent declaring `structured: true` keeps its result contract when the caller opts out (`task.structured` off).
 	const schema = resolveSchema(
 		request,
 		effectiveAgent,
-		request.structured !== false || effectiveAgent.structured === true,
+		request.structured !== false || effectiveAgent.structured === true || effectiveAgent.toolScope === "exact",
 	);
-	const structured = usesYield(schema.schema);
+	const structured = runUsesYield(effectiveAgent, schema.schema);
 	if (schema.source === "caller" || (schema.source !== "none" && schema.mode === "strict")) {
 		const { error } = buildOutputValidator(schema.schema);
 		if (error) {
@@ -803,7 +824,7 @@ function buildExecutorOptions(
 		settings: session.settings,
 		asyncJobManager: session.asyncJobManager,
 		inheritedSessionAgents: session.getSessionAgents?.(),
-		mcpManager: enableMCP ? (session.mcpManager ?? MCPManager.instance()) : undefined,
+		mcpManager: enableMCP ? (session.mcpManager ?? (policy.effectiveAgent.toolScope === "exact" ? undefined : MCPManager.instance())) : undefined,
 		mcpToolScope: session.mcpToolScope,
 		enableMCP,
 		customTools: request.customTools,
