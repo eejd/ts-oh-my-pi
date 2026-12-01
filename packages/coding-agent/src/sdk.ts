@@ -354,6 +354,7 @@ import {
 } from "./tools/registry";
 import { SPECIAL_TOOL_NAMES, specialToolApplies } from "./tools/special-tools";
 import { ExactToolCeiling, ExactToolScopeError, type ExactToolScopeSpec, PROTOCOL_TOOL_NAMES } from "./tools/exact-tool-scope";
+import { setExactChildMcpManager } from "./tools/exact-mcp-manager";
 import { supportsExternalThinking } from "./tools/think";
 import {
 	isMountableAsToolCommand,
@@ -3090,10 +3091,11 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		if (enableMCP && !mcpManager && !isMainThread()) mcpManager = MCPManager.instance();
 		/** Manager this session created by running discovery (it owns its callbacks); unset when reused. */
 		let ownedMcpManager: MCPManager | undefined;
-		toolSession.mcpManager = toolCeiling ? options.mcpManager : mcpManager;
+		toolSession.mcpManager = mcpManager;
+		if (toolCeiling && options.mcpManager) setExactChildMcpManager(toolSession, options.mcpManager);
 		toolSession.mcpToolScope = options.mcpToolScope;
-		toolSession.syncMCPTools = options.syncMCPTools;
-		toolSession.enableMCP = toolCeiling ? options.mcpManager !== undefined : enableMCP;
+		toolSession.syncMCPTools = toolCeiling ? undefined : options.syncMCPTools;
+		toolSession.enableMCP = enableMCP;
 		const deferMCPDiscoveryForUI = enableMCP && !mcpManager && options.hasUI === true;
 		const initialMcpManagerTools: CustomTool[] = [];
 		let startDeferredMCPDiscovery: ((liveSession: AgentSession) => Promise<void>) | undefined;

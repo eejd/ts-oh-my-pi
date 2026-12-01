@@ -47,6 +47,7 @@ import { type DiscoveryResult, discoverAgents, getAgent } from "./discovery";
 import { renderStepPrompts } from "./steps";
 import { type ExecutorOptions, runSubprocess, runUsesYield, type SubagentToolResult } from "./executor";
 import { normalizeExactToolNames } from "../tools/exact-tool-scope";
+import { getExactChildMcpManager } from "../tools/exact-mcp-manager";
 import {
 	applyEligibleNestedPatches,
 	type IsolationContext,
@@ -760,6 +761,9 @@ function buildExecutorOptions(
 	const localProtocolOptions = sessionLocalProtocolOptions(session);
 	const restrictToolNames = policy.planMode || session.restrictToolNames === true;
 	const enableMCP = !restrictToolNames && (session.enableMCP ?? true);
+	const exactManager = policy.effectiveAgent.toolScope === "exact"
+		? getExactChildMcpManager(session) ?? (session.enableMCP !== false ? session.mcpManager : undefined)
+		: undefined;
 	return {
 		cwd: session.cwd,
 		costGate: session.costGate,
@@ -824,7 +828,9 @@ function buildExecutorOptions(
 		settings: session.settings,
 		asyncJobManager: session.asyncJobManager,
 		inheritedSessionAgents: session.getSessionAgents?.(),
-		mcpManager: enableMCP ? (session.mcpManager ?? (policy.effectiveAgent.toolScope === "exact" ? undefined : MCPManager.instance())) : undefined,
+		mcpManager: policy.effectiveAgent.toolScope === "exact"
+			? exactManager
+			: enableMCP ? (session.mcpManager ?? MCPManager.instance()) : undefined,
 		mcpToolScope: session.mcpToolScope,
 		enableMCP,
 		customTools: request.customTools,

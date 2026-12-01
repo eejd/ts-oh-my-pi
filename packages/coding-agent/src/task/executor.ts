@@ -1288,10 +1288,17 @@ export function followMCPTools(
 		return tools.filter(tool => ceiling.admitsCustomTool(tool));
 	};
 	let scheduled = false;
-	const refresh = (target: MCPToolFollowerSession): Promise<void> => {
+	const refresh = async (target: MCPToolFollowerSession): Promise<void> => {
 		pending = false;
-		const proxies = proxyTools();
-		return target.refreshMCPTools(
+		let proxies: CustomTool[];
+		try {
+			proxies = proxyTools();
+		} catch (error) {
+			// A stale proxy must not survive loss or replacement of its verified origin.
+			if (ceiling) await target.refreshMCPTools([]);
+			throw error;
+		}
+		await target.refreshMCPTools(
 			reservedNames?.size ? proxies.filter(tool => !reservedNames.has(tool.name)) : proxies,
 		);
 	};

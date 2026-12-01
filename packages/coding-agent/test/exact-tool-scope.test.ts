@@ -3,7 +3,7 @@
  * tool registry, regardless of how a candidate arrives (built-in plan, SDK
  * custom tool, extension registration, late registration, alias lookup).
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -12,6 +12,10 @@ import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { createMCPToolName } from "@oh-my-pi/pi-coding-agent/mcp/tool-bridge";
+import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
+import { followMCPTools } from "@oh-my-pi/pi-coding-agent/task/executor";
+import { getExactChildMcpManager } from "@oh-my-pi/pi-coding-agent/tools/exact-mcp-manager";
+import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import {
 	type CreateAgentSessionOptions,
 	type CustomTool,
@@ -281,6 +285,82 @@ describe("toolScope: exact", () => {
 		).rejects.toThrow(/bash/);
 	});
 
+	it("does not expose manager controls through bash o2ctl", async () => {
+		const dir = makeTempDir();
+		const manager = new MCPManager(dir);
+		const ordinary = (await createAgentSession({
+			...baseOptions(dir), toolNames: ["bash"], requireYieldTool: false, mcpManager: manager,
+		})).session;
+		const exact = (await createAgentSession({
+			...baseOptions(dir), toolNames: ["bash"], mcpManager: manager,
+			toolScope: { names: ["bash", "yield"], mcpOrigins: {} },
+		})).session;
+		try {
+			const ordinaryList = await ordinary.getToolByName("bash")!.execute("ordinary-list", { command: "o2ctl mcp list" });
+			const exactList = await exact.getToolByName("bash")!.execute("exact-list", { command: "o2ctl mcp list" });
+			const exactUnmount = await exact.getToolByName("bash")!.execute("exact-unmount", { command: "o2ctl mcp unmount fixture" });
+			expect(JSON.stringify(ordinaryList)).toContain("No MCP servers");
+			expect(JSON.stringify(exactList)).toMatch(/unknown namespace|not found|command not found/);
+			expect(JSON.stringify(exactUnmount)).toMatch(/unknown namespace|not found|command not found/);
+		} finally {
+			await ordinary.dispose();
+			await exact.dispose();
+			await manager.disconnectAll();
+		}
+	});
+
+	it("carries manager authority through an exact intermediate only to a declared worker", async () => {
+		const dir = makeTempDir();
+		const calls: string[] = [];
+		const manager = new MCPManager(dir);
+		const declared = mcpTool("codegraph", "codegraph_explore", calls);
+		const denied = mcpTool("codebase-memory-mcp", "index_repository", calls);
+		const getTools = vi.spyOn(manager, "getTools").mockReturnValue([declared, denied] as never);
+		const options = { ...baseOptions(dir), toolNames: ["bash"], toolScope: { names: ["bash", "yield"], mcpOrigins: {} } };
+		const root = (await createAgentSession({ ...options, mcpManager: manager })).session;
+		const rootBash = root.getToolByName("bash")!;
+		if (!("session" in rootBash)) throw new Error("builtin bash session is unavailable");
+		const rootToolSession = rootBash.session as ToolSession;
+		const inherited = getExactChildMcpManager(rootToolSession);
+		expect(inherited).toBe(manager);
+		const intermediate = (await createAgentSession({ ...options, mcpManager: inherited })).session;
+		const intermediateBash = intermediate.getToolByName("bash")!;
+		if (!("session" in intermediateBash)) throw new Error("builtin bash session is unavailable");
+		const intermediateTools = intermediateBash.session as ToolSession;
+		const workerManager = getExactChildMcpManager(intermediateTools);
+		expect(workerManager).toBe(manager);
+		const ceiling = new ExactToolCeiling({
+			names: ["read", explore],
+			mcpOrigins: { [explore]: { serverName: "codegraph", toolName: "codegraph_explore" } },
+		});
+		const follower = followMCPTools(workerManager!, { scope: "worker" }, undefined, ceiling);
+		const worker = (await createAgentSession({
+			...baseOptions(dir), toolNames: ["read", explore], mcpManager: workerManager,
+			mcpTools: follower.proxyTools(), toolScope: ceiling.toSpec(),
+		})).session;
+		follower.bind(worker);
+		try {
+			expect(intermediateTools.mcpManager).toBeUndefined();
+			expect(intermediateTools.enableMCP).toBe(false);
+			expect(intermediate.getToolByName(denied.name)).toBeUndefined();
+			const mcpCommand = await intermediate.getToolByName("bash")!.execute("intermediate-mcp", { command: "o2ctl mcp list" });
+			expect(JSON.stringify(mcpCommand)).toMatch(/unknown namespace|not found|command not found/);
+			expect(worker.getToolByName(denied.name)).toBeUndefined();
+			await worker.getToolByName(explore)!.execute("worker-read", {});
+			expect(calls).toEqual(["codegraph/codegraph_explore"]);
+			getTools.mockReturnValue([]);
+			await expect(follower.sync()).rejects.toThrow(/not available/);
+			expect(worker.getToolByName(explore)).toBeUndefined();
+		} finally {
+			await worker.dispose();
+			follower.dispose();
+			await intermediate.dispose();
+			await root.dispose();
+			getTools.mockRestore();
+			await manager.disconnectAll();
+		}
+	});
+
 	it("rejects an MCP proxy whose raw origin differs from the verified origin", async () => {
 		const dir = makeTempDir();
 		const calls: string[] = [];
@@ -361,6 +441,35 @@ describe("toolScope: exact", () => {
 });
 
 describe("exact scope declaration and origin helpers", () => {
+	it("drops stale MCP proxies without an uncaught microtask on origin drift", async () => {
+		const good = mcpTool("codegraph", "codegraph_explore", []);
+		let tools = [good];
+		let changed: (() => void) | undefined;
+		const manager = {
+			openToolScope: () => true,
+			closeToolScope: () => [],
+			getTools: () => tools,
+			addToolsChangedListener: (listener: () => void) => { changed = listener; return () => {}; },
+		} as unknown as MCPManager;
+		const ceiling = new ExactToolCeiling({
+			names: [exploreName],
+			mcpOrigins: { [exploreName]: { serverName: "codegraph", toolName: "codegraph_explore" } },
+		});
+		const updates: CustomTool[][] = [];
+		const refreshed = Promise.withResolvers<void>();
+		const follower = followMCPTools(manager, { scope: "child" }, undefined, ceiling);
+		expect(follower.proxyTools().map(tool => tool.name)).toEqual([exploreName]);
+		follower.bind({
+			refreshMCPTools: async (next: CustomTool[]) => { updates.push(next); refreshed.resolve(); },
+			addDisposer: () => {},
+		} as never);
+		tools = [{ ...good, mcpServerName: "impostor" }];
+		changed?.();
+		await refreshed.promise;
+		expect(updates).toEqual([[]]);
+		follower.dispose();
+	});
+
 	it("guards registry writes including a same-name MCP origin swap", () => {
 		const ceiling = new ExactToolCeiling({
 			names: ["read", exploreName],
