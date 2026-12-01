@@ -1626,6 +1626,13 @@ export interface AgentViewChangedEvent {
 
 interface ToolCallEventBase extends ToolEventIdentity {
 	type: "tool_call";
+	/**
+	 * The finalized assistant message whose tool batch contains this call.
+	 * Present only for trusted agent-loop dispatch (forwarded unmodified from
+	 * the loop's `BeforeToolCallContext`); absent for direct/nested/non-loop
+	 * execution. Extensions MUST treat absence as "no trusted batch evidence".
+	 */
+	assistantMessage?: AssistantMessage;
 }
 
 export interface BashToolCallEvent extends ToolCallEventBase {
