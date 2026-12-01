@@ -228,6 +228,9 @@ export class McpProtocolHandler implements ProtocolHandler {
 	}
 
 	async resolve(url: InternalUrl, context?: ResolveContext): Promise<InternalResource<string | Buffer>> {
+		if (context?.session?.toolCeiling) {
+			throw new Error("MCP resources are unavailable in an exact tool scope.");
+		}
 		const mcpManager = await MCPManager.load();
 		if (!mcpManager) {
 			throw new Error("No MCP manager available. MCP servers may not be configured.");

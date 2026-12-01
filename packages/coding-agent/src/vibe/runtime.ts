@@ -247,6 +247,11 @@ function mergeTrace(turn: VibeTurn, progress: AgentProgress): void {
 /** Thrown from a turn job body so the job manager marks the job failed while carrying the formatted result. */
 export class VibeTurnError extends Error {}
 
+/** Vibe may inherit MCP only from an unrestricted session. */
+export function resolveVibeMcpManager(session: ToolSession) {
+	return session.toolCeiling || session.enableMCP === false ? undefined : session.mcpManager ?? MCPManager.instance();
+}
+
 /**
  * Process-global registry of vibe worker sessions, scoped by both owner agent
  * id and stable parent session id. Persisted lifecycle events rebuild idle
@@ -1314,7 +1319,8 @@ export class VibeSessionRegistry {
 			settings: session.settings,
 			asyncJobManager: session.asyncJobManager,
 			inheritedSessionAgents: session.getSessionAgents?.(),
-			mcpManager: session.mcpManager ?? MCPManager.instance(),
+			mcpManager: resolveVibeMcpManager(session),
+			enableMCP: session.toolCeiling ? false : session.enableMCP,
 			mcpToolScope: session.mcpToolScope,
 			contextFiles: session.contextFiles,
 			noContextFiles: session.noContextFiles,
