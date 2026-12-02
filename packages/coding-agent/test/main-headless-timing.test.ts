@@ -66,6 +66,7 @@ describe("startup timing after a headless runner starts", () => {
 
 	it("refuses a governed root before starting ACP", async () => {
 		await using dir = await TempDir.create("@pi-governed-acp-");
+		const previousCwd = process.cwd();
 		const authStorage = await AuthStorage.create(":memory:");
 		let served = false;
 		const argv = ["--agent", "manager", "--mode", "acp", "--cwd", dir.path()];
@@ -73,10 +74,11 @@ describe("startup timing after a headless runner starts", () => {
 			await expect(runRootCommand(parseArgs(argv), argv, {
 				discoverAuthStorage: async () => authStorage,
 				settings: Settings.isolated({ "marketplace.autoUpdate": "off" }),
-				runAcpMode: async () => { served = true; },
+				runAcpMode: async () => { served = true; throw new Error("unexpected ACP start"); },
 			})).rejects.toThrow("--agent is not supported in ACP mode");
 			expect(served).toBe(false);
 		} finally {
+			process.chdir(previousCwd);
 			authStorage.close();
 		}
 	}, 15_000);
