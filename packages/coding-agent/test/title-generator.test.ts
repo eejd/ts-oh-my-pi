@@ -10,6 +10,7 @@ import { tinyTitleClient } from "@oh-my-pi/pi-coding-agent/tiny/title-client";
 import {
 	disposeTerminalTitleState,
 	generateSessionTitle,
+	generateTitleOnline,
 	initTerminalTitleState,
 	setExtensionTerminalTitle,
 	setSessionTerminalTitle,
@@ -66,6 +67,19 @@ afterEach(() => {
 });
 
 describe("title generator", () => {
+	it("suppresses background title models in governed sessions but not ordinary sessions", async () => {
+		const model = sonnet();
+		const complete = mockComplete("<title>Ordinary title</title>");
+		const ordinary = tinySettings(model);
+		expect(await generateSessionTitle("Investigate the resolver", registry([model]), ordinary)).toBe("Ordinary title");
+		expect(await generateTitleOnline("Investigate the resolver", registry([model]), ordinary)).toBe("Ordinary title");
+		const governed = tinySettings(model);
+		governed.freezeGoverned(governed.snapshotGoverned());
+		expect(await generateSessionTitle("Investigate the resolver", registry([model]), governed)).toBeNull();
+		expect(await generateTitleOnline("Investigate the resolver", registry([model]), governed)).toBeNull();
+		expect(complete).toHaveBeenCalledTimes(2);
+	});
+
 	it("sends a single user turn without forcing a tool call and returns the marker-wrapped title", async () => {
 		const complete = mockComplete("<title>Structured Title</title>");
 

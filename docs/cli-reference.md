@@ -81,9 +81,10 @@ Argument handling:
 | `--no-session`        | Don't save the session (ephemeral).                                                          |
 
 In governed sessions, registry-backed auxiliary inference is allowed only when its
-resolved provider and model match an admitted role. Spotlight and Mnemopi use
-separate endpoint clients and are unavailable in governed sessions; their
-background startup is suppressed.
+resolved provider and model match an admitted role. Spotlight, Mnemopi, speech,
+image generation and auxiliary image-description inference are unavailable;
+inference-backed web search providers are refused, while supported retrieval-only
+search remains available.
 
 #### Session history
 

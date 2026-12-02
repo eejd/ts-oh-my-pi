@@ -56,14 +56,16 @@ function maintenance(
 		usageTokens?: number;
 		providerSessionState?: Map<string, ProviderSessionState>;
 		sessionManager?: SessionManager;
+		settings?: Settings;
 	} = {},
 ): SessionMaintenance {
 	const agent = new Agent({ initialState: { model: active, systemPrompt: [], tools: [], messages } });
 	const sessionManager = options.sessionManager ?? SessionManager.inMemory();
 	const host = {
 		agent,
-		settings: Settings.isolated({ "compaction.reserveTokens": 200 }),
+		settings: options.settings ?? Settings.isolated({ "compaction.reserveTokens": 200 }),
 		model: () => active,
+		modelRegistry: { fitContextWindow: (model: Model) => model },
 		messages: () => agent.state.messages,
 		nonMessageTokenSource: () => ({}),
 		providerSessionState: options.providerSessionState,
@@ -102,6 +104,20 @@ const unreported: AssistantMessage = {
 	],
 };
 delete unreported.usage.reasoningTokens;
+
+describe("governed compaction candidates", () => {
+	it("keeps ordinary fallbacks but excludes identities not admitted to the governed session", () => {
+		const ordinary = Settings.isolated();
+		const governed = Settings.isolated();
+		governed.freezeGoverned(governed.snapshotGoverned());
+		governed.bindGovernedModels(new Map([["worker", active]]));
+		const models = [active, candidate];
+		expect(maintenance([], { settings: ordinary }).resolveCompactionModelCandidates(active, models)).toContain(candidate);
+		const admitted = maintenance([], { settings: governed }).resolveCompactionModelCandidates(active, models);
+		expect(admitted).toContain(active);
+		expect(admitted).not.toContain(candidate);
+	});
+});
 
 describe("SessionMaintenance.contextFitsModel", () => {
 	it("fits a candidate whose request drops the active model's replayed reasoning", () => {

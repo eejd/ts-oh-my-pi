@@ -788,6 +788,7 @@ async function assertSymlinkWalkDirectory(acc: string, filePath: string): Promis
 // Child overlays need these controls locked too; other frozen roots have intentional spawn-time overrides.
 const GOVERNED_CHILD_FROZEN_PREFIXES = [
 	"computer", "extendedContext", "providers.autoThinkingMaxEffort", "memory", "memories", "hindsight", "mnemopi",
+	"edit.autoRepair.enabled",
 ] as const;
 
 

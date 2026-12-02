@@ -455,6 +455,28 @@ describe("skill description compressor model selection", () => {
 		return { registry, settings, compressor: createSkillDescriptionCompressor(registry, settings) };
 	}
 
+	it("refuses unadmitted and ambiguous governed hint models while ordinary selection works", async () => {
+		const { registry, settings, compressor } = fixture({ smol: "skill-helper/shared" });
+		registerModel(registry, "skill-helper", "shared");
+		registerModel(registry, "other-helper", "shared");
+		expect(compressor.modelKey()).toBe("skill-helper/shared");
+		settings.freezeGoverned(settings.snapshotGoverned());
+		settings.bindGovernedModels(new Map([["worker", { provider: "other-helper", id: "shared" }]]));
+		expect(() => compressor.modelKey()).toThrow(/governed/);
+		await expect(compressor.compress("skill", "description", "request")).rejects.toThrow(/governed/);
+
+		const ambiguous = fixture({ smol: "shared" });
+		registerModel(ambiguous.registry, "skill-helper", "shared");
+		registerModel(ambiguous.registry, "other-helper", "shared");
+		expect(ambiguous.compressor.modelKey()).toBeDefined();
+		ambiguous.settings.freezeGoverned(ambiguous.settings.snapshotGoverned());
+		ambiguous.settings.bindGovernedModels(new Map([
+			["one", { provider: "skill-helper", id: "shared" }],
+			["two", { provider: "other-helper", id: "shared" }],
+		]));
+		expect(() => ambiguous.compressor.modelKey()).toThrow(/ambiguous/);
+	});
+
 	it("does not materialize unrelated catalogs for the first exact role selection", () => {
 		const { registry, compressor } = fixture({ default: "anthropic/claude-opus-4-5" });
 		const all = spyOn(registry, "getAvailable").mockImplementation(() => {

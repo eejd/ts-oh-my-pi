@@ -70,6 +70,15 @@ describe("STTController cloud transcription", () => {
 		controller = undefined;
 		restoreSettingsTestState(state);
 	});
+	it("refuses governed dictation before opening the microphone", async () => {
+		const governed = Settings.isolated({ modelRoles: { dictation: "openai/whisper-1" } });
+		governed.freezeGoverned(governed.snapshotGoverned());
+		const { stt, microphone, editor, options } = capture(cloud, { settings: governed });
+		await stt.start(editor, options);
+		expect(microphone).not.toHaveBeenCalled();
+		expect(options.showWarning).toHaveBeenCalledWith(expect.stringMatching(/governed/));
+	});
+
 
 	it("offline prevents recording and transcription through a foreign provider", async () => {
 		cfgOffline.override(settings, true);

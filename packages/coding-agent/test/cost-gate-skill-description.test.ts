@@ -4,7 +4,7 @@ import { $ } from "bun";
 
 const fixture = path.join(import.meta.dir, "fixtures/cost-gate-skill-description.ts");
 
-async function run(mode: "supplied" | "root" | "metered" | "queued"): Promise<{ calls: number; spent: number }> {
+async function run(mode: "supplied" | "root" | "metered" | "queued" | "governed"): Promise<{ calls: number; spent: number }> {
 	// The fixture must run outside the test runtime, which the CI runner marks on every child via PI_TEST_RUNTIME.
 	const result = await $`${process.execPath} ${fixture} ${mode}`
 		.env({ ...process.env, PI_TEST_RUNTIME: undefined })
@@ -13,6 +13,11 @@ async function run(mode: "supplied" | "root" | "metered" | "queued"): Promise<{ 
 	if (result.exitCode !== 0) throw new Error(result.stderr.toString());
 	return JSON.parse(result.stdout.toString());
 }
+
+it("suppresses startup compression in a locked session while ordinary construction compresses", async () => {
+	expect(await run("metered")).toEqual({ calls: 1, spent: 1.25 });
+	expect(await run("governed")).toEqual({ calls: 0, spent: 0 });
+}, 15_000);
 
 it.each([
 	["supplied", 0, 1],

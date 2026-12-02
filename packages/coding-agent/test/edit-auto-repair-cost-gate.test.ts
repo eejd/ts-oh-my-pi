@@ -5,6 +5,7 @@ import * as ai from "@oh-my-pi/pi-ai";
 import { attemptEditAutoRepair } from "@oh-my-pi/pi-coding-agent/edit/auto-repair";
 import type { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { cfgEditAutoRepairEnabled } from "@oh-my-pi/pi-coding-agent/edit/settings";
 import { CostCapError, CostGate } from "@oh-my-pi/pi-coding-agent/session/cost-gate";
 import type { ModelUsageEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
@@ -37,6 +38,7 @@ function repairSession(settings: Settings, extra: Partial<ToolSession>): ToolSes
 	return {
 		settings,
 		modelRegistry: {
+			getAll: () => [REPAIR_MODEL],
 			getAvailable: () => [REPAIR_MODEL],
 			getApiKey: async () => "test-key",
 			resolver: () => async () => "test-key",
@@ -81,6 +83,31 @@ async function repairWith(session: ToolSession, respond: (call: number) => Assis
 }
 
 describe("edit auto-repair", () => {
+	it("freezes repair enablement for governed root and child", () => {
+		const root = Settings.isolated({ "edit.autoRepair.enabled": true });
+		root.freezeGoverned(root.snapshotGoverned());
+		expect(() => cfgEditAutoRepairEnabled.set(root, false)).toThrow();
+		expect(() => cfgEditAutoRepairEnabled.set(root.overlay(), false)).toThrow();
+		const ordinary = Settings.isolated();
+		cfgEditAutoRepairEnabled.set(ordinary, false);
+		expect(cfgEditAutoRepairEnabled.get(ordinary)).toBe(false);
+	});
+
+	it("refuses unadmitted repair models while ordinary repair runs", async () => {
+		const ordinary = Settings.isolated({ "edit.autoRepair.enabled": true });
+		const ordinarySession = repairSession(ordinary, {});
+		const control = await repairWith(ordinarySession, () => createAssistantMessage("((("));
+		expect(control.providerCalls).toBeGreaterThan(0);
+
+		const root = Settings.isolated({ "edit.autoRepair.enabled": true });
+		const session = repairSession(root, {});
+		root.freezeGoverned(root.snapshotGoverned());
+		root.bindGovernedModels(new Map([["worker", { provider: "other", id: "other" }]]));
+		const governed = await repairWith(session, () => createAssistantMessage("((("));
+		expect(governed.providerCalls).toBe(0);
+		expect(String(governed.error)).toMatch(/governed/);
+	});
+
 	it("does not send another repair request when the cost cap is reached before the retry", async () => {
 		const settings = Settings.isolated({ "edit.autoRepair.enabled": true, "session.maxCost": 1 });
 		const costGate = new CostGate(settings, 0, () => {});

@@ -93,6 +93,7 @@ export async function generateCommitMessage(
 	activeProvider?: string,
 	usageLedger?: Partial<ModelUsageLedger>,
 ): Promise<string | null> {
+	if (settings.governedFrozen) return null;
 	const candidates = getSmolModelCandidates(registry, settings, activeProvider);
 	if (candidates.length === 0) {
 		logger.debug("commit-msg-generator: no smol model found");

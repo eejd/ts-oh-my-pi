@@ -4513,18 +4513,21 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			// Held until AgentSession exists: before then the root cost gate does not, so a request
 			// sent from the startup prompt render could go out ungated (see `startCompression` below).
 			deferCompression: true,
-			compress: createSkillDescriptionCompressor(modelRegistry, settings, hintCompressorOptions),
+			// A locked session can be constructed before its admitted model identities are frozen.
+			compress: options.lockSessionState ? undefined : createSkillDescriptionCompressor(modelRegistry, settings, hintCompressorOptions),
 			lock: hintLock,
 		});
 		mcpNamespaces = new MCPEvalNamespaceCatalog({
 			store: ownedSkillDescriptionStore,
 			deferCompression: true,
 			resources: () => toolSession.mcpManager,
-			compress: createSkillDescriptionCompressor(modelRegistry, settings, {
-				...hintCompressorOptions,
-				purpose: "mcp-namespace-hint",
-				oneshotKind: "mcp_namespace_hint",
-			}),
+			compress: options.lockSessionState
+				? undefined
+				: createSkillDescriptionCompressor(modelRegistry, settings, {
+						...hintCompressorOptions,
+						purpose: "mcp-namespace-hint",
+						oneshotKind: "mcp_namespace_hint",
+					}),
 			lock: hintLock,
 		});
 		// Instructions from MCP servers the host connects outside `mcpManager`
