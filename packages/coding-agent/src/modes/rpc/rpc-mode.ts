@@ -2428,6 +2428,9 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			}
 
 			case "navigate_tree": {
+				if (session.sessionStateLocked) {
+					return error(id, command.type, "A governed native root's session state is locked.");
+				}
 				if (typeof command.entryId !== "string") return error(id, "navigate_tree", "entryId must be a string");
 				// Validation first: a refused navigation must not cancel the running side question or touch the goal.
 				if (!session.sessionManager.getEntry(command.entryId)) {

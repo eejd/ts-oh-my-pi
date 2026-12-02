@@ -361,7 +361,7 @@ describe("dictation over RPC", () => {
 		await using h = await rpcHarness({ locked: true });
 		const before = await h.sessionId();
 		expect(await h.command("start", start("locked"))).toMatchObject(ok());
-		for (const type of ["new_session", "switch_session", "branch", "fork", "open_session"]) {
+		for (const type of ["new_session", "switch_session", "branch", "fork", "open_session", "navigate_tree"]) {
 			const reply = await h.command(type, { type, sessionPath: "/nonexistent", entryId: "missing" });
 			expect(reply).toMatchObject(failed("A governed native root's session state is locked."));
 			expect(h.ends("locked")).toEqual([]);

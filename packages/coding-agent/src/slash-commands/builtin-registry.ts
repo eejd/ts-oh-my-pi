@@ -90,6 +90,8 @@ const FROZEN_SETTING_COMMANDS: ReadonlySet<string> = new Set([
 	"slow",
 	// Side sessions built from a settings clone (outside the frozen settings, auto-approved, no gate extension).
 	"security",
+	// Cleanse creates its own write-capable subagents outside the admitted spawn allowlist.
+	"cleanse",
 	// Re-discover agents / plugins / MCP servers of the running root.
 	"reload-plugins",
 	"marketplace",

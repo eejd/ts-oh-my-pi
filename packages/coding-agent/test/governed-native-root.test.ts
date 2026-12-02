@@ -31,24 +31,47 @@ describe("governed native roots", () => {
 			expect(() => rejectNativeRootOverrides(parseArgs(["--agent", "manager", ...option]))).toThrow();
 		}
 		expect(() => rejectNativeRootOverrides(parseArgs(["--model", "x"]))).not.toThrow();
+		for (const option of [["--external-thinking"], ["--hook", "x"], ["--plugin-dir", "x"], ["-e", "x"], ["--extension", "x"]]) {
+			expect(() => rejectNativeRootOverrides(parseArgs(option))).not.toThrow();
+		}
+		// The managed profile explicitly loads its approved extension at launch.
+		expect(() => rejectNativeRootOverrides(parseArgs(["--agent", "manager", "-e", "x"]))).not.toThrow();
+		expect(() => rejectNativeRootOverrides(parseArgs(["--agent", "manager", "--extension", "x"]))).not.toThrow();
 		expect(() => rejectNativeRootOverrides(parseArgs(["--agent", "manager", "--no-session"]))).not.toThrow();
 		expect(() => rejectNativeRootOverrides(parseArgs(["--agent", ""]))).toThrow();
 	});
+	it.each([["--external-thinking"], ["--hook", "x"], ["--plugin-dir", "x"]])(
+		"rejects governed CLI input %s while ordinary launch accepts it",
+		(...option) => {
+			const args = option.filter((part): part is string => part !== undefined);
+			expect(() => rejectNativeRootOverrides(parseArgs(args))).not.toThrow();
+			expect(() => rejectNativeRootOverrides(parseArgs(["--agent", "manager", ...args]))).toThrow();
+		},
+	);
 
 	it("refuses session, model and new mode commands before dispatch", async () => {
 		const errors: string[] = [];
-		const ctx = { session: { sessionStateLocked: true }, showError: (message: string) => errors.push(message) };
+		let cleanses = 0;
+		const ctx = {
+			session: { sessionStateLocked: true },
+			showError: (message: string) => errors.push(message),
+			handleCleanseCommand: () => { cleanses++; },
+		};
 		const commands = [
 			"/new", "/delete", "/handoff", "/resume", "/branch", "/fork", "/tree", "/move",
 			"/restart", "/join", "/tan", "/wt", "/worktree", "/session delete",
 			"/model", "/switch", "/plan", "/prewalk", "/modelpreset", "/effort", "/plan-review",
 			"/vibe", "/goal", "/guided-goal", "/loop", "/agents", "/advisor", "/fast", "/ultrafast",
 			"/setup", "/slow", "/security", "/reload-plugins", "/marketplace", "/plugins", "/mcp",
-			"/extensions",
+			"/extensions", "/cleanse",
 		];
 		for (const command of commands) {
 			expect(await executeBuiltinSlashCommand(command, { ctx: ctx as never, draftDetached: true })).toBe(true);
 		}
+		expect(cleanses).toBe(0);
+		ctx.session.sessionStateLocked = false;
+		expect(await executeBuiltinSlashCommand("/cleanse", { ctx: ctx as never, draftDetached: true })).toBe(true);
+		expect(cleanses).toBe(1);
 		expect(errors).toHaveLength(commands.length);
 	});
 

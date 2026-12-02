@@ -1721,6 +1721,9 @@ export function rejectNativeRootOverrides(parsed: Args): void {
 			? "--prewalk/--plan-yolo/--advisor"
 			: undefined,
 		parsed.thinking !== undefined ? "--thinking" : undefined,
+		parsed.externalThinking === true ? "--external-thinking" : undefined,
+		parsed.hooks?.length ? "--hook" : undefined,
+		parsed.pluginDirs?.length ? "--plugin-dir" : undefined,
 		parsed.serviceTier !== undefined ? "--service-tier" : undefined,
 		parsed.preset !== undefined ? "--preset" : undefined,
 		parsed.approvalMode !== undefined || parsed.autoApprove === true ? "--approval-mode/--auto-approve/--yolo" : undefined,
