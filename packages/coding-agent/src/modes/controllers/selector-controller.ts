@@ -440,7 +440,7 @@ export class SelectorController {
 								providers: [
 									...new Set(this.ctx.session.getAvailableModels().map(model => model.provider)),
 								].sort((a, b) => a.localeCompare(b)),
-								settings: createSettingsHost(),
+								settings: createSettingsHost(message => this.ctx.showStatus(message)),
 								plugins: createPluginSettingsHost(getProjectDir()),
 								composerPreviewStatus: {
 									settings: this.ctx.statusLine.settings,
@@ -757,6 +757,11 @@ export class SelectorController {
 	 * sidebar, agent rows, and chip strips that dive into the model browser.
 	 */
 	async showAgentsDashboard(): Promise<void> {
+		// The hub edits agent model overrides and enablement: frozen settings of a governed native root.
+		if (this.ctx.session.sessionStateLocked) {
+			this.ctx.showStatus("/agents is unavailable: a governed native root runs from its launch-time settings.");
+			return;
+		}
 		if (this.#focusOpenMenu("agents-dashboard")) return;
 		const menu = this.#claimMenu("agents-dashboard");
 		const activeModel = this.ctx.session.model;
@@ -819,6 +824,8 @@ export class SelectorController {
 		if (id !== cfgDefaultThinkingLevel.id || typeof value !== "string") return;
 		const level = parseConfiguredThinkingLevel(value);
 		if (level === undefined || level === this.ctx.session.configuredThinkingLevel()) return;
+		// A governed native root keeps the effort of its role.
+		if (this.ctx.session.sessionStateLocked) return;
 		this.ctx.session.setThinkingLevel(level);
 	}
 
@@ -828,6 +835,14 @@ export class SelectorController {
 	 * and future spawns rather than the agent being viewed.
 	 */
 	showModelSelector(options?: { temporaryOnly?: boolean }): void {
+		if (this.ctx.session.sessionStateLocked) {
+			this.ctx.showStatus(
+				options?.temporaryOnly
+					? "Model and thinking are fixed by this governed native root's role (session-only model selector)."
+					: "Model and thinking are fixed by this governed native root's role (model selector).",
+			);
+			return;
+		}
 		if (options?.temporaryOnly || this.ctx.focusedAgentId) {
 			this.#showModelPicker();
 			return;
@@ -861,6 +876,10 @@ export class SelectorController {
 	 * pick in the alt+p picker. Failures surface as status errors.
 	 */
 	async switchSessionModel(model: Model, thinkingLevel?: ConfiguredThinkingLevel): Promise<void> {
+		if (this.ctx.session.sessionStateLocked) {
+			this.ctx.showStatus("Model and thinking are fixed by this governed native root's role (session-only model switch).");
+			return;
+		}
 		const contextTokens = this.ctx.viewSession.getContextUsage()?.tokens ?? 0;
 		const contextWindow = model.contextWindow ?? 0;
 		const overContext = contextWindow > 0 && contextTokens > contextWindow;

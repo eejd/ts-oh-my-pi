@@ -190,6 +190,10 @@ export class Vocalizer {
 	/** Stop any active local synthesis when the session provider no longer permits it. */
 	enforceProviderPolicy(): boolean {
 		const source = this.#modelSource;
+		if (source?.settings.governedFrozen) {
+			this.clear();
+			return false;
+		}
 		if (cfgOffline.get(source?.settings ?? settings) && source?.getSessionProvider?.() !== "local") {
 			this.clear();
 			return false;

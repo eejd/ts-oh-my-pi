@@ -1243,6 +1243,17 @@ describe("spotlight shaping of any tool", () => {
 });
 
 describe("spotlight session entry", () => {
+	it("refuses governed spotlight startup while ordinary startup works", async () => {
+		const manager = SessionManager.inMemory(await tmpDir());
+		const ordinary = Settings.isolated({ "spotlight.experiment.enabled": true, "models.offline": true });
+		const experiment = startSpotlightExperiment(ordinary, manager);
+		expect(experiment).toBeDefined();
+		experiment?.client.close();
+		const governed = Settings.isolated({ "spotlight.experiment.enabled": true });
+		governed.freezeGoverned(governed.snapshotGoverned());
+		expect(() => startSpotlightExperiment(governed, manager)).toThrow(/governed/);
+	});
+
 	it.each(["models.noSpotlight", "models.offline"])("%s blocks a foreign Spotlight endpoint", async key => {
 		const manager = SessionManager.inMemory(await tmpDir());
 		const fetchSpy = vi.spyOn(globalThis, "fetch");

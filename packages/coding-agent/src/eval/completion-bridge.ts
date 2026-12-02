@@ -537,6 +537,9 @@ export async function runEvalCompletion(
 	args: unknown,
 	options: EvalCompletionBridgeOptions,
 ): Promise<EvalCompletionHandleResult> {
+	if (options.session.settings.governedFrozen) {
+		throw new ToolError("completion() is unavailable in a governed session.");
+	}
 	const parsed = completionArgsSchema(args);
 	if (parsed instanceof type.errors) {
 		throw new ToolError(`completion() received invalid arguments: ${parsed.summary}`);

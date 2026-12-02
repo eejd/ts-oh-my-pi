@@ -19,7 +19,7 @@ import { createAssistantMessage } from "../helpers/agent-session-setup";
 // Run as `bun <this-file> supplied|root|metered|queued`, not under `bun test`:
 // the SDK intentionally disables its description store in Bun's test runtime.
 const mode = Bun.argv[2];
-if (mode !== "supplied" && mode !== "root" && mode !== "metered" && mode !== "queued")
+if (mode !== "supplied" && mode !== "root" && mode !== "metered" && mode !== "queued" && mode !== "governed")
 	throw new Error(`Unknown mode: ${mode}`);
 // Without the store no compression starts, so `supplied`/`root` would pass vacuously and `metered` would fail.
 if (isBunTestRuntime()) throw new Error("Run this fixture outside the test runtime (unset PI_TEST_RUNTIME)");
@@ -44,15 +44,15 @@ try {
 	settings.setModelRole("default", "denied/probe");
 	settings.setModelRole("smol", "denied/probe");
 	const registry = new ModelRegistry(auth, path.join(dir.path(), "models.yml"), { settings });
-	const api = mode === "metered" || mode === "queued" ? "test-skill-metered" : "openai-completions";
+	const api = mode === "metered" || mode === "queued" || mode === "governed" ? "test-skill-metered" : "openai-completions";
 	const firstStarted = Promise.withResolvers<void>();
 	const releaseFirst = Promise.withResolvers<void>();
-	if (mode === "metered" || mode === "queued") {
+	if (mode === "metered" || mode === "queued" || mode === "governed") {
 		registerCustomApi(api, () => {
 			calls++;
 			const stream = new AssistantMessageEventStream();
 			const response = createAssistantMessage("Use when checking attribution.");
-			response.usage.cost.total = mode === "metered" ? 1.25 : 0;
+			response.usage.cost.total = mode === "metered" || mode === "governed" ? 1.25 : 0;
 			if (mode === "queued" && calls === 1) {
 				firstStarted.resolve();
 				void releaseFirst.promise.then(() => stream.push({ type: "done", reason: "stop", message: response }));
@@ -129,6 +129,7 @@ try {
 			modelRegistry: registry,
 			settings,
 			model,
+			lockSessionState: mode === "governed",
 			costGate: gate,
 			disableExtensionDiscovery: true,
 			enableMCP: false,
@@ -150,8 +151,9 @@ try {
 			],
 		});
 		// Background compression finishes after startup returns; give it a bounded chance to be metered.
-		if (mode === "metered") {
-			const giveUp = setTimeout(() => recorded.resolve(), 5_000);
+		if (mode === "metered" || mode === "governed") {
+			if (mode === "governed") session.startHintCompression();
+			const giveUp = setTimeout(() => recorded.resolve(), mode === "governed" ? 1000 : 5000);
 			await recorded.promise;
 			clearTimeout(giveUp);
 		}

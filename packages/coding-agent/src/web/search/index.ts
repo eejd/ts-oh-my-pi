@@ -207,6 +207,14 @@ function searchUsageMessage(
 function isHostedPlaceholder(model: Model<Api>): boolean {
 	return model.provider === "web" && model.id === "hosted";
 }
+// These built-in adapters request retrieval, not model-generated answers or summaries.
+// Unknown engines and extension overrides are not assumed to have that property.
+const GOVERNED_RETRIEVAL_ENGINES: Record<string, true> = {
+	brave: true, deepseek: true, tinyfish: true, keenable: true, sofya: true, jina: true, firecrawl: true,
+	parallel: true, synthetic: true, ollama: true, searxng: true, duckduckgo: true, google: true, ecosia: true,
+	startpage: true, mojeek: true, public: true, hackernews: true,
+};
+
 
 /**
  * Expand the `web/hosted` placeholder into models on the session's own
@@ -307,6 +315,7 @@ async function executeSearch(
 	let keylessSkipped = false;
 	const failures: SearchProviderFailure[] = [];
 	let availableProviderCount = 0;
+	let governedInferenceSkipped = false;
 	let lastProvider: { id: string; label: string } | undefined;
 	let failedResponseProvider: SearchResponse["provider"] = "none";
 	const scope = parsedQuery.hasConstraints ? scopeConstraints(parsedQuery) : undefined;
@@ -318,6 +327,16 @@ async function executeSearch(
 	// The tool result holds the text; this is the only place a search's tokens reach session totals.
 	const journal = journalCompletion(options.usageLedger, { purpose: "web-search", usageOnly: true });
 	for (const candidate of expanded) {
+		if (
+			activeSettings.governedFrozen &&
+			(modelKind(candidate.model) !== "search" ||
+				candidate.model.provider !== "web" ||
+				!Object.hasOwn(GOVERNED_RETRIEVAL_ENGINES, candidate.model.id) ||
+				modelRegistry.getProviderWebSearch(candidate.model.provider))
+		) {
+			governedInferenceSkipped = true;
+			continue;
+		}
 		if (cfgOffline.get(activeSettings)) {
 			const activeProvider = options.sessionModel?.provider;
 			// Search-only catalog entries use the synthetic "web" provider; their
@@ -486,6 +505,10 @@ async function executeSearch(
 			}
 		}
 	}
+	if (governedInferenceSkipped && availableProviderCount === 0 && failures.length === 0) {
+		throw new Error("Inference-backed web search is unavailable in a governed session.");
+	}
+
 
 	if (scope && scopeMisses.length > 0) {
 		// Engines answered, just not inside the requested scope: an empty result, not an error.
@@ -653,6 +676,7 @@ export const webSearchCustomTool: CustomTool<typeof webSearchSchema, SearchResul
 			modelRegistry: ctx.modelRegistry,
 			sessionId,
 			sessionModel: ctx.model,
+			settings: ctx.settings,
 			signal,
 		});
 	},

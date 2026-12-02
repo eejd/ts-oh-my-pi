@@ -205,6 +205,7 @@ export async function completeWidgetRequest(
 	signal: AbortSignal,
 ): Promise<AssistantMessage | undefined> {
 	const { settings, modelRegistry } = options;
+	if (settings.governedFrozen) return undefined;
 	const sessionId = options.sessionId();
 	const costGate = options.costGate?.();
 	let failure: AssistantMessage | undefined;

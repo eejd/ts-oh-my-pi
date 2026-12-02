@@ -239,6 +239,7 @@ export const imageGenTool: CustomTool<typeof imageGenSchema, ImageGenToolDetails
 			const sessionId = ctx.sessionManager.getSessionId();
 			const requestSignal = ptree.combineSignals(signal, IMAGE_TIMEOUT);
 			const effectiveSettings = ctx.settings ?? settings;
+			if (effectiveSettings.governedFrozen) throw new ToolError("Image generation is unavailable in a governed session.");
 			const registry = ctx.modelRegistry;
 			const pool = roleCandidatePool("image", effectiveSettings, registry);
 			let candidates: Model[];

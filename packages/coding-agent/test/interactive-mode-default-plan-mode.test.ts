@@ -31,6 +31,7 @@ const STARTUP = { "plan.defaultOnStartup": true, "compaction.enabled": false };
 
 interface HarnessOptions {
 	settings?: Readonly<Record<string, unknown>>;
+	lockSessionState?: boolean;
 	/** A registered `write`: built-in or extension shadow, inactive unless `-active`. */
 	write?: "builtin" | "builtin-active" | "shadow" | "shadow-active";
 	/** Registered, inactive. */
@@ -86,6 +87,7 @@ describe("InteractiveMode plan.defaultOnStartup", () => {
 						thinkingLevel: Effort.Medium,
 					},
 				}),
+				lockSessionState: options.lockSessionState,
 				settings: Settings.isolated(options.settings),
 				toolRegistry: toolCommands.tools,
 				builtInToolNames,
@@ -102,6 +104,20 @@ describe("InteractiveMode plan.defaultOnStartup", () => {
 	}
 
 	const init = () => mode.init({ suppressWelcomeIntro: true });
+
+	it("refuses plan entry for a locked root while an ordinary session enters", async () => {
+		await createHarness({ lockSessionState: true });
+		const status = vi.spyOn(mode, "showStatus").mockImplementation(() => {});
+		expect(await mode.handlePlanModeCommand()).toBe(false);
+		expect(mode.planModeEnabled).toBe(false);
+		expect(session.getPlanModeState()).toBeUndefined();
+		expect(status).toHaveBeenCalledWith(expect.stringContaining("unavailable"));
+		await harness!.dispose();
+		harness = undefined;
+		await createHarness();
+		await mode.handlePlanModeCommand();
+		expect(mode.planModeEnabled).toBe(true);
+	});
 
 	const findModel = (id: string) => session.modelRegistry.find("anthropic", id)!;
 

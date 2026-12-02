@@ -164,6 +164,26 @@ describe("AgentSession advisor toggle", () => {
 		}
 	}
 
+	it("does not activate an unadmitted governed advisor, while ordinary and admitted advisors work", () => {
+		const makeSettings = (governed: boolean, admitted: Model) => {
+			const settings = Settings.isolated({ "compaction.enabled": false, modelRoles: { advisor: replacementRole } });
+			if (governed) {
+				settings.freezeGoverned(settings.snapshotGoverned());
+				settings.bindGovernedModels(new Map([["worker", admitted]]));
+			}
+			return settings;
+		};
+		const ordinary = newSession({ settings: makeSettings(false, model) });
+		ordinary.toggleAdvisorEnabled();
+		expect(ordinary.getAdvisorAgent()).toBeDefined();
+		const blocked = newSession({ settings: makeSettings(true, model) });
+		blocked.toggleAdvisorEnabled();
+		expect(blocked.getAdvisorAgent()).toBeUndefined();
+		const allowed = newSession({ settings: makeSettings(true, replacementModel) });
+		allowed.toggleAdvisorEnabled();
+		expect(allowed.getAdvisorAgent()).toBeDefined();
+	});
+
 	it("toggles the advisor and its runtime on and off", () => {
 		session.settings.setModelRole("advisor", "anthropic/claude-sonnet-4-5");
 		expect(session.toggleAdvisorEnabled()).toBe(true);

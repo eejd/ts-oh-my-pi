@@ -309,6 +309,25 @@ describe("runEvalAgent", () => {
 		expect(second?.outputSchemaOverridesAgent).toBeUndefined();
 	});
 
+	it("refuses an eval agent model and effort override under governance but permits an ordinary override", async () => {
+		mockAgents();
+		const runSpy = spyRun();
+		const governedSettings = settings();
+		governedSettings.freezeGoverned(governedSettings.snapshotGoverned());
+		const governed = makeSession({ settings: governedSettings });
+		await expect(runEvalAgent(
+			{ prompt: "work", agent: "reviewer", model: "p/requested:high" },
+			{ session: governed },
+		)).rejects.toThrow("governed native root");
+		expect(runSpy).not.toHaveBeenCalled();
+		const ordinary = makeSession({ settings: settings() });
+		await runEvalAgentAndWait(
+			{ prompt: "work", agent: "reviewer", model: "p/requested:high" },
+			{ session: ordinary },
+		);
+		expect(runSpy.mock.calls[0]?.[0]?.modelOverride).toEqual(["p/requested:high"]);
+	});
+
 	it("routes an agent() model above a pinned agent in eval-only mode", async () => {
 		mockAgents();
 		const runSpy = spyRun();

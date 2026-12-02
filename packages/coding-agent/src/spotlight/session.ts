@@ -233,6 +233,7 @@ export function standaloneFindSpotlight(settings: Settings): Pick<SpotlightSessi
 }
 
 function spotlightClient(settings: Settings, getSessionProvider?: () => string | undefined): SpotlightClient {
+	if (settings.governedFrozen) throw new Error("Spotlight is unavailable in a governed session.");
 	const url = cfgSpotlightUrl.get(settings);
 	return new SpotlightClient({
 		url,

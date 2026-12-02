@@ -383,6 +383,53 @@ describe("structured subagent policy", () => {
 });
 
 describe("structured subagent dispatch", () => {
+	it("keeps a model-less governed child on its admitted default after a parent handoff", async () => {
+		mockDiscovery({ ...AGENT, model: undefined });
+		const policies = [];
+		for (const locked of [false, true]) {
+			const settings = Settings.isolated({ modelRoles: { default: "openai/gpt-4o:high" } });
+			if (locked) settings.freezeGoverned(settings.snapshotGoverned());
+			const parent = session({ settings });
+			parent.getActiveModelString = () => "openai/gpt-4o-mini";
+			parent.getModelString = () => "openai/gpt-4o:high";
+			policies.push(await resolveEffectiveSubagentPolicy(request({ session: parent })));
+		}
+		expect(policies[0]?.modelOverride).toEqual(["openai/gpt-4o-mini"]);
+		expect(policies[1]?.modelOverride).toEqual(["openai/gpt-4o:high"]);
+	});
+
+	it("ignores caller-selected child models and effort only for governed settings", async () => {
+		const admitted = "anthropic/claude-opus-4-5";
+		mockDiscovery({ ...AGENT, model: ["@definition"] });
+		const policies = [];
+		for (const locked of [false, true]) {
+			const settings = Settings.isolated({ modelRoles: { definition: admitted } });
+			if (locked) settings.freezeGoverned(settings.snapshotGoverned());
+			policies.push(await resolveEffectiveSubagentPolicy(request({
+				session: session({ settings }), model: GPT, effort: "hi",
+			})));
+		}
+		expect(policies[0]).toMatchObject({ modelOverride: [GPT], effort: "hi" });
+		expect(policies[1]).toMatchObject({ modelOverride: [admitted], modelRole: "definition" });
+		expect(policies[1]?.effort).toBeUndefined();
+	});
+
+	it("keeps governed child model and effort despite caller and extension overrides", async () => {
+		const admitted = "anthropic/claude-opus-4-5";
+		mockDiscovery({ ...AGENT, model: ["@definition"] });
+		const dispatched = captureDispatch();
+		for (const locked of [false, true]) {
+			const settings = Settings.isolated({ modelRoles: { definition: admitted } });
+			if (locked) settings.freezeGoverned(settings.snapshotGoverned());
+			const childSession = session({ settings });
+			childSession.emitBeforeSubagentSpawn = async () => ({ model: GPT });
+			await settle({ session: childSession, model: GPT, effort: "hi" });
+		}
+		expect(dispatched[0]).toMatchObject({ modelOverride: [GPT], effort: "hi" });
+		expect(dispatched[1]).toMatchObject({ modelOverride: [admitted], modelRole: "definition" });
+		expect(dispatched[1]?.effort).toBeUndefined();
+	});
+
 	it("forwards parent-authorized model agents and drops the effort hint of a level-tagged one", async () => {
 		mockDiscovery();
 		const inheritedAgent: AgentDefinition = { ...AGENT, name: "m1", model: ["b/y:high"], thinkingLevel: Effort.High };

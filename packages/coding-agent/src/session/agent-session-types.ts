@@ -464,6 +464,10 @@ export interface AgentSessionConfig {
 	 * when the session borrows or disables MCP.
 	 */
 	reloadOwnedMcpServers?: () => Promise<MCPLoadResult | undefined>;
+	/** Refuse every operation that replaces or rewinds the session (governed native root). */
+	lockSessionState?: boolean;
+	/** Throws unless a replacement MCP tool list still resolves every declared origin (governed native root). */
+	mcpRefreshGuard?: (tools: readonly CustomTool[]) => void;
 	/** System prompt used by automatic session-title generation. */
 	titleSystemPrompt?: string;
 	/**

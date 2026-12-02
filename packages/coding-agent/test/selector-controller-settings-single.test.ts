@@ -16,6 +16,7 @@ import * as modelPickerModule from "../src/ui/overlays/pickers/model-picker";
 import * as settingsModule from "../src/ui/overlays/settings/settings";
 import type { TspPrefsSection } from "@oh-my-pi/pi-wire";
 import { cfgTerminalShowProgress } from "../src/modes/settings";
+import { cfgTaskMaxConcurrency } from "../src/task/settings";
 import { Overlays } from "../src/ui/shell/overlays";
 import { initTheme } from "../src/ui/theme/service";
 import { nativeShell } from "./helpers/native-shell";
@@ -100,6 +101,74 @@ describe("single-instance menus", () => {
 
 	afterEach(() => {
 		vi.restoreAllMocks();
+	});
+
+	it("does not open model selectors for a governed root", async () => {
+		const status = vi.fn();
+		const { ctx, overlays } = shellContext({
+			session: { ...settingsSession, sessionStateLocked: true },
+			showStatus: status,
+		});
+		const controller = new SelectorController(ctx);
+		controller.showModelSelector();
+		controller.showModelSelector({ temporaryOnly: true });
+		await controller.showAgentsDashboard();
+		expect(overlays.top()).toBeUndefined();
+		expect(status).toHaveBeenCalledTimes(3);
+	});
+
+	it("opens settings and reports a frozen write while ordinary settings remain editable", async () => {
+		const themes = stubThemes();
+		const status = vi.fn();
+		let host: Parameters<typeof settingsModule.SettingsWindow>[0]["context"]["settings"] | undefined;
+		spyOn(settingsModule, "SettingsWindow").mockImplementation(props => {
+			host = props.context.settings;
+			return jsx("prefs", {});
+		});
+		const session = { ...settingsSession, sessionStateLocked: false };
+		const { ctx, overlays } = shellContext({ session, showStatus: status });
+		new SelectorController(ctx).showSettingsSelector();
+		await themes;
+		expect(overlays.top()).toBeDefined();
+		expect(host).toBeDefined();
+		try {
+			host!.set(cfgTaskMaxConcurrency.id, 4);
+			expect(cfgTaskMaxConcurrency.get(Settings.instance)).toBe(4);
+			Settings.instance.freezeGoverned(Settings.instance.snapshotGoverned());
+			session.sessionStateLocked = true;
+			host = undefined;
+			const governed = shellContext({ session, showStatus: status });
+			new SelectorController(governed.ctx).showSettingsSelector();
+			await themes;
+			expect(governed.overlays.top()).toBeDefined();
+			expect(host).toBeDefined();
+			host!.set(cfgTaskMaxConcurrency.id, 8);
+			expect(cfgTaskMaxConcurrency.get(Settings.instance)).toBe(4);
+			expect(status).toHaveBeenCalledWith(expect.stringContaining(cfgTaskMaxConcurrency.id));
+		} finally {
+			resetSettingsForTest();
+			await Settings.init({ inMemory: true });
+		}
+	});
+
+	it("blocks a direct session-only model switch even when a child is focused", async () => {
+		for (const locked of [false, true]) {
+			const setModelTemporary = vi.fn(async () => {});
+			const status = vi.fn();
+			const { ctx } = shellContext({
+				session: { sessionStateLocked: locked },
+				viewSession: { getContextUsage: () => undefined, setModelTemporary },
+				focusedAgentId: "child",
+				statusLine: { refresh: vi.fn() },
+				updateEditorBorderColor: vi.fn(),
+				showStatus: status,
+				showError: vi.fn(),
+			});
+			const model = { provider: "test", id: "model", contextWindow: 100 } as never;
+			await new SelectorController(ctx).switchSessionModel(model);
+			expect(setModelTemporary).toHaveBeenCalledTimes(locked ? 0 : 1);
+			if (locked) expect(status).toHaveBeenCalledWith(expect.stringContaining("fixed"));
+		}
 	});
 
 	// Regression: a second /settings (typed while theme discovery was pending, or

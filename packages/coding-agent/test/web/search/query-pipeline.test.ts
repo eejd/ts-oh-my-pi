@@ -10,7 +10,8 @@ import type { AuthStorage } from "@oh-my-pi/pi-ai";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { resetSettingsForTest, Settings, settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { cfgRetryFallbackChains } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { runSearchQuery, type SearchQueryParams } from "@oh-my-pi/pi-coding-agent/web/search";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { runSearchQuery, type SearchQueryParams, webSearchCustomTool } from "@oh-my-pi/pi-coding-agent/web/search";
 import type { SearchParams } from "@oh-my-pi/pi-coding-agent/web/search/provider";
 import * as provider from "@oh-my-pi/pi-coding-agent/web/search/provider";
 import {
@@ -69,6 +70,56 @@ async function roleChain(role: provider.SearchProvider, others: provider.SearchP
 }
 
 describe("web search directive pipeline", () => {
+	it("allows ordinary non-inference search in governed sessions", async () => {
+		const search = vi.fn(async () => ({ provider: "brave" as const, sources: SOURCES }));
+		const context = await roleChain(fake("brave", search));
+		const governed = Settings.isolated({ modelRoles: { web: "web/brave" }, "retry.fallbackChains": { web: [] } });
+		governed.freezeGoverned(governed.snapshotGoverned());
+		const result = await runSearchQuery({ query: "guide", model: "web/brave" }, { ...context, settings: governed });
+		expect(result.details.response.sources).toEqual(SOURCES);
+		expect(search).toHaveBeenCalledTimes(1);
+	});
+
+	it("refuses inference-backed search in governed sessions", async () => {
+		const search = vi.fn(async () => ({ provider: "exa" as const, sources: SOURCES }));
+		const context = await roleChain(fake("exa", search));
+		const governed = Settings.isolated({ modelRoles: { web: "web/exa" } });
+		governed.freezeGoverned(governed.snapshotGoverned());
+		await expect(runSearchQuery({ query: "guide", model: "web/exa" }, { ...context, settings: governed })).rejects.toThrow(/governed/);
+		expect(search).not.toHaveBeenCalled();
+	});
+
+	it("falls through an inference-backed engine to a retrieval engine", async () => {
+		const inference = vi.fn(async () => ({ provider: "exa" as const, sources: SOURCES }));
+		const retrieval = vi.fn(async () => ({ provider: "brave" as const, sources: SOURCES }));
+		const context = await roleChain(fake("exa", inference), [fake("brave", retrieval)]);
+		const governed = Settings.isolated({
+			modelRoles: { web: "web/exa" },
+			"retry.fallbackChains": { web: ["web/brave"] },
+		});
+		governed.freezeGoverned(governed.snapshotGoverned());
+		const result = await runSearchQuery({ query: "guide" }, { ...context, settings: governed });
+		expect(result.details.response.sources).toEqual(SOURCES);
+		expect(inference).not.toHaveBeenCalled();
+		expect(retrieval).toHaveBeenCalledTimes(1);
+	});
+	it("uses the custom tool's governed session settings", async () => {
+		const search = vi.fn(async () => ({ provider: "exa" as const, sources: SOURCES }));
+		const context = await roleChain(fake("exa", search));
+		const governed = Settings.isolated({ modelRoles: { web: "web/exa" } });
+		governed.freezeGoverned(governed.snapshotGoverned());
+		await webSearchCustomTool.execute("search", { query: "guide" }, undefined, {
+			modelRegistry: context.modelRegistry,
+			settings: governed,
+			sessionManager: SessionManager.inMemory(),
+			isIdle: () => true,
+			hasQueuedMessages: () => false,
+			abort: () => {},
+		} as never);
+		expect(search).not.toHaveBeenCalled();
+	});
+
+
 	it("passes the parsed query to the role-selected provider and post-filters ignored constraints", async () => {
 		let seen: SearchParams | undefined;
 		const context = await roleChain(

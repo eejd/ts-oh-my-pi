@@ -4385,6 +4385,10 @@ export class InteractiveMode implements InteractiveModeContext {
 		preserveRestoredModel?: boolean;
 		previousModelState?: PlanPreModelState;
 	}): Promise<void> {
+		if (this.session.sessionStateLocked) {
+			this.showStatus("Plan mode is unavailable in a governed native root.");
+			return;
+		}
 		if (this.planModeEnabled) return;
 		if (this.goalModeEnabled || this.goalModePaused) return this.showWarning("Exit goal mode first.");
 		if (this.vibeModeEnabled) return this.showWarning("Exit vibe mode first.");
@@ -5235,6 +5239,10 @@ export class InteractiveMode implements InteractiveModeContext {
 	}
 
 	async handlePlanModeCommand(initialPrompt?: string, input?: ModePromptInput): Promise<boolean> {
+		if (this.session.sessionStateLocked) {
+			this.showStatus("Plan mode is unavailable in a governed native root.");
+			return false;
+		}
 		if (this.goalModeEnabled || this.goalModePaused) {
 			this.showWarning("Exit goal mode first.");
 			return false;
@@ -7227,6 +7235,7 @@ export class InteractiveMode implements InteractiveModeContext {
 
 	/** Why live mode cannot start right now, or `undefined` when it can. */
 	#liveStartBlocker(): string | undefined {
+		if (this.session.sessionStateLocked) return "Live mode is unavailable in a governed native root.";
 		return this.#dictationStarting || (this.#sttController && this.#sttController.state !== "idle")
 			? "Finish the current speech-to-text capture before starting live mode."
 			: undefined;

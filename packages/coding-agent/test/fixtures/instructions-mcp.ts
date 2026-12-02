@@ -20,6 +20,7 @@
  * the server only starts when run as the entry module (`import.meta.main`), so
  * importing the constant never spawns a server in the test process.
  */
+import { appendFileSync } from "node:fs";
 import * as readline from "node:readline";
 
 /** Sentinel the test greps for in the rebuilt system prompt. */
@@ -100,6 +101,14 @@ function buildResult(method: string): Record<string, unknown> {
 }
 
 function startServer(): void {
+	const signalLog = process.env.OMP_TEST_MCP_SIGNAL_LOG;
+	if (signalLog) {
+		process.on("SIGTERM", () => {
+			appendFileSync(signalLog, "SIGTERM\n");
+			process.exit(0);
+		});
+		setInterval(() => {}, 1_000);
+	}
 	const rl = readline.createInterface({ input: process.stdin });
 	rl.on("line", line => {
 		const trimmed = line.trim();
@@ -115,7 +124,7 @@ function startServer(): void {
 		const response = { jsonrpc: "2.0" as const, id: msg.id, result: buildResult(msg.method) };
 		process.stdout.write(`${JSON.stringify(response)}\n`);
 	});
-	rl.on("close", () => process.exit(0));
+	rl.on("close", () => { if (!signalLog) process.exit(0); });
 }
 
 if (import.meta.main) {

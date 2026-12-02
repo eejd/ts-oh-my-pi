@@ -154,6 +154,14 @@ const input = [{ data: PNG_DATA, mime_type: "image/png" }];
 
 describe("imageGenTool catalog routing", () => {
 	afterEach(() => vi.restoreAllMocks());
+	it("refuses governed image generation before any provider request", async () => {
+		const settings = imageRole(first);
+		settings.freezeGoverned(settings.snapshotGoverned());
+		const client = imageClient({ models: [first], settings });
+		await expect(client.run()).rejects.toThrow(/governed/);
+		expect(client.requests).toHaveLength(0);
+	});
+
 
 	it("offline skips a foreign image backend and uses a same-provider fallback", async () => {
 		const settings = Settings.isolated({

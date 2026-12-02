@@ -467,6 +467,16 @@ export async function runCli(argv: string[]): Promise<void> {
 	try {
 		const extracted = extractProfileFlags(resolvedArgv);
 		resolvedArgv = extracted.argv;
+		// A native root is governed by its definition alone; a profile or alias would relocate the agent
+		// directory (and its settings) the role is resolved from. These flags never reach the argument
+		// parser, so refuse them here, before anything is activated.
+		if (extracted.profile !== undefined || extracted.aliasName !== undefined) {
+			const stop = resolvedArgv.indexOf("--");
+			const launchArgs = stop === -1 ? resolvedArgv : resolvedArgv.slice(0, stop);
+			if (launchArgs.some(arg => arg === "--agent" || arg.startsWith("--agent="))) {
+				throw new Error("--agent cannot be combined with --profile/--alias.");
+			}
+		}
 		if (extracted.profile !== undefined) {
 			setProfile(extracted.profile);
 		} else {

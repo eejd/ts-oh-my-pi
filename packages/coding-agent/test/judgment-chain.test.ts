@@ -285,6 +285,17 @@ afterEach(() => {
 });
 
 describe("ChainJudge", () => {
+	it("refuses an unadmitted find verifier while ordinary judging works", async () => {
+		const { settings, judge } = setup([JEV_PREVIEW], [JEV_PREVIEW, OPENROUTER_JEV]);
+		const { urls } = mockFetch();
+		await judge({ leadModel: ref(OPENROUTER_JEV) }).judge(LEVEL_REQUEST);
+		expect(urls).toEqual([OPENROUTER_DECISIONS_URL]);
+		settings.freezeGoverned(settings.snapshotGoverned());
+		settings.bindGovernedModels(new Map([["worker", JEV_PREVIEW]]));
+		await expect(judge({ leadModel: ref(OPENROUTER_JEV) }).judge(LEVEL_REQUEST)).rejects.toThrow(/governed/);
+		expect(urls).toEqual([OPENROUTER_DECISIONS_URL]);
+	});
+
 	it.each(["models.noJudge", "models.offline"])(
 		"%s prevents foreign judge requests and retains same-provider fallback",
 		async key => {

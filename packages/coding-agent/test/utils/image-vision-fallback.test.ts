@@ -117,6 +117,15 @@ async function savedImage(text: string): Promise<string> {
 }
 
 describe("describeAttachedImagesForTextModel", () => {
+	it("refuses governed descriptions before resolving keys or sending images", async () => {
+		const stub = makeCompleteStub("description");
+		const settings = Settings.isolated();
+		settings.freezeGoverned(settings.snapshotGoverned());
+		await expect(describeAttachedImagesForTextModel([TINY], makeDeps([visionModel], stub.fn, settings)))
+			.rejects.toThrow(/governed/);
+		expect(stub.calls).toHaveLength(0);
+	});
+
 	it("saves the image under local:// and injects a vision description block", async () => {
 		const stub = makeCompleteStub("A man holding a red balloon.");
 		const deps = makeDeps([textModel, visionModel], stub.fn);

@@ -9,6 +9,8 @@ import { toolSession } from "../helpers/ucodingagen7";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { WriteTool } from "@oh-my-pi/pi-coding-agent/tools/write";
 import type { IrcMessage } from "@oh-my-pi/pi-coding-agent/irc/irc-types";
+import * as discovery from "@oh-my-pi/pi-coding-agent/task/discovery";
+import { vi } from "bun:test";
 
 const received = new Map<string, IrcMessage[]>();
 let registry: AgentRegistryApi;
@@ -54,6 +56,42 @@ afterEach(() => {
 });
 
 describe("write agent:// messaging", () => {
+	it("refuses governed agent model and effort controls while ordinary controls apply", async () => {
+		const changes: unknown[] = [];
+		const caller = { instanceKey: "parent", applyAgentModelChange: async (change: unknown) => {
+			changes.push(change);
+			return { model: "test/model", effort: "high" };
+		} } as unknown as AgentSession;
+		const child = { applyAgentModelChange: caller.applyAgentModelChange } as AgentSession;
+		registry.register({ id: "Main", displayName: "Main", kind: "main", session: caller });
+		registry.register({ id: "Worker", displayName: "Worker", kind: "sub", parentId: "Main", parentSessionKey: "parent", session: child });
+		const session = makeSession();
+		session.getAgentSession = () => caller;
+		vi.spyOn(discovery, "discoverAgents").mockResolvedValue({
+			agents: [{ name: "worker", description: "", source: "bundled", systemPrompt: "", model: ["test/model"] }],
+			projectAgentsDir: null,
+		});
+		const handler = new AgentProtocolHandler();
+		const send = (target: string, value: string) => handler.write(new URL(target) as never, value, { session } as never);
+		try {
+			await send("agent://Worker/effort", "high");
+			await send("agent://Worker/model", "worker");
+			const workerSession = makeSession({ senderId: "Worker" });
+			workerSession.getAgentSession = () => child;
+			await handler.write(new URL("agent://Worker/effort") as never, "high", { session: workerSession } as never);
+			workerSession.settings.freezeGoverned(workerSession.settings.snapshotGoverned());
+			await expect(handler.write(new URL("agent://Worker/effort") as never, "high", { session: workerSession } as never))
+				.rejects.toThrow(/governed/);
+			expect(changes).toHaveLength(3);
+			session.settings.freezeGoverned(session.settings.snapshotGoverned());
+			await expect(send("agent://Worker/effort", "high")).rejects.toThrow(/governed/);
+			await expect(send("agent://Worker/model", "worker")).rejects.toThrow(/governed/);
+			expect(changes).toHaveLength(3);
+		} finally {
+			vi.restoreAllMocks();
+		}
+	});
+
 	it("delivers the exact content to a live peer and reports a receipt", async () => {
 		registerPeer("Scout");
 		const tool = new WriteTool(makeSession());

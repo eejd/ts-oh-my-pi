@@ -129,6 +129,9 @@ export class ShellSpeechHost {
 				if (typeof request.id === "number") this.#speaking.get(request.id)?.abort();
 				return { configured: true };
 			}
+			if (this.#session.settings.governedFrozen) {
+				return { configured: true, error: "Speech is unavailable in a governed session." };
+			}
 			const backends = this.#backends();
 			const usable = request.required === true ? backends.length > 0 : await this.#configured(backends);
 			if (!usable) return { configured: false };

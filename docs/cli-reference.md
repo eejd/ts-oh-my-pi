@@ -70,6 +70,7 @@ Argument handling:
 
 | Flag                  | Description                                                                                  |
 | --------------------- | -------------------------------------------------------------------------------------------- |
+| `--agent <name>`      | Start a governed native agent; its exact role, tools and session are locked, and competing launch overrides are refused. |
 | `--cwd <dir>`         | Directory to start in (overrides the launch cwd).                                            |
 | `--add-dir <dir>`     | Add a workspace directory beyond the working directory (repeatable).                         |
 | `--allow-home`        | Allow starting in `~` without auto-switching to a temp dir.                                  |
@@ -78,6 +79,12 @@ Argument handling:
 | `--config <file>`     | Load an extra `config.yml`-style overlay for this run (repeatable). An overlay that sets a setting the early composer draws (`tui.screen`, theme, symbols, composer shape, …) skips that frame; see `--prepaint`. |
 | `--session-dir <dir>` | Directory for session storage and lookup.                                                    |
 | `--no-session`        | Don't save the session (ephemeral).                                                          |
+
+In governed sessions, registry-backed auxiliary inference is allowed only when its
+resolved provider and model match an admitted role. Spotlight, Mnemopi, speech,
+image generation and auxiliary image-description inference are unavailable;
+inference-backed web search providers are refused, while supported retrieval-only
+search remains available.
 
 #### Session history
 

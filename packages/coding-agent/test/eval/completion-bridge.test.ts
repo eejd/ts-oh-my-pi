@@ -232,6 +232,17 @@ afterEach(() => {
 });
 
 describe("runEvalCompletion", () => {
+	it("refuses completion model selection under governance while ordinary completion runs", async () => {
+		const spy = mockCompletions(0);
+		const ordinary = makeSession();
+		await complete(ordinary, { model: "slow" });
+		expect(calledIds(spy)).toEqual(["slow"]);
+		const governed = makeSession();
+		governed.settings.freezeGoverned(governed.settings.snapshotGoverned());
+		await expect(runEvalCompletion({ prompt: "q", model: "slow" }, { session: governed })).rejects.toThrow(/governed/);
+		expect(calledIds(spy)).toEqual(["slow"]);
+	});
+
 	interface EffortCase extends SessionOptions {
 		name: string;
 		tier?: string;

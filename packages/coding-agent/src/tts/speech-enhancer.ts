@@ -74,6 +74,7 @@ export class SpeechEnhancer {
 	 * falls back to mechanical normalization.
 	 */
 	async rewrite(block: string, signal?: AbortSignal): Promise<string | null> {
+		if (this.#deps.settings.governedFrozen) return null;
 		try {
 			const { settings, registry, sessionId } = this.#deps;
 			// `@tiny` expands a configured `modelRoles.tiny` and otherwise falls

@@ -25,7 +25,7 @@ import {
 
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { ModelRegistry } from "../config/model-registry";
-import { getModelMatchPreferences, resolveModelRoleValue } from "../config/model-resolver";
+import { assertGovernedHelperModel, getModelMatchPreferences, resolveModelRoleValue } from "../config/model-resolver";
 import type { Settings } from "../config/settings";
 import { redactMemorySecrets as redactSecrets } from "../memory-backend/redact";
 import type { MemoryBackendSaveInput, MemoryBackendSaveResult } from "../memory-backend/types";
@@ -1421,26 +1421,33 @@ function computeModelTokenBudget(model: Model, config: MemoryRuntimeConfig): num
 	return Math.max(2048, Math.floor(maxTokens));
 }
 
-async function resolveMemoryModel(options: {
+export async function resolveMemoryModel(options: {
 	modelRegistry: ModelRegistry;
 	session: AgentSession;
 	fallbackRole: string;
 }): Promise<Model | undefined> {
 	const { modelRegistry, session, fallbackRole } = options;
 	const provider = session.model?.provider;
-	if (cfgOffline.get(session.settings) && !provider) return undefined;
+	if (cfgOffline.get(session.settings) && !provider) {
+		assertGovernedHelperModel(session.settings, undefined, []);
+		return undefined;
+	}
+	const allModels = modelRegistry.getAll();
 	const models = cfgOffline.get(session.settings)
-		? modelRegistry.getAll().filter(model => model.provider === provider)
-		: modelRegistry.getAll();
+		? allModels.filter(model => model.provider === provider)
+		: allModels;
 	const requestedModel = session.settings.getModelRole(fallbackRole) || session.settings.getModelRole("default");
 	if (requestedModel) {
 		const resolved = resolveModelRoleValue(requestedModel, models, {
 			settings: session.settings,
 			matchPreferences: getModelMatchPreferences(session.settings),
 		});
+		assertGovernedHelperModel(session.settings, resolved.model, allModels, requestedModel);
 		if (resolved.model) return resolved.model;
 	}
-	return session.model ?? models[0];
+	const fallback = session.model ?? models[0];
+	assertGovernedHelperModel(session.settings, fallback, allModels);
+	return fallback;
 }
 
 function loadMemoryConfig(settings: Settings): MemoryRuntimeConfig {

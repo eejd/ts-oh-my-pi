@@ -3,6 +3,7 @@ import type { Api, ApiKey, Model } from "@oh-my-pi/pi-ai";
 import { roleDefaultModels } from "@oh-my-pi/pi-catalog/compat/behavior";
 import type { ApiKeyResolverRegistry } from "../config/api-key-resolver";
 import {
+	assertGovernedHelperModel,
 	getModelMatchPreferences,
 	type ModelLookupRegistry,
 	parseModelPattern,
@@ -32,6 +33,7 @@ export interface ResolvedCommitModel {
 type CommitModelRegistry = ModelLookupRegistry &
 	ApiKeyResolverRegistry & {
 		getApiKey: (model: Model<Api>) => Promise<string | undefined>;
+		getAll: () => Model<Api>[];
 	};
 
 export async function resolvePrimaryModel(
@@ -45,6 +47,8 @@ export async function resolvePrimaryModel(
 		? resolveModelRoleValue(override, available, { settings, matchPreferences })
 		: resolveRoleSelection(["commit", "smol", ...CHAT_MODEL_ROLE_IDS], settings, available);
 	const model = resolved?.model;
+	const selector = override ?? (resolved && "role" in resolved ? settings.getModelRole(resolved.role) : undefined);
+	assertGovernedHelperModel(settings, model, settings.governedFrozen ? modelRegistry.getAll() : available, selector);
 	if (!model) {
 		throw new Error("No model available for commit generation");
 	}
@@ -67,6 +71,9 @@ export async function resolveSmolModel(
 ): Promise<ResolvedCommitModel> {
 	const available = modelRegistry.getAvailable();
 	const resolvedSmol = resolveRoleSelection(["smol"], settings, available);
+	if (settings.governedFrozen) {
+		assertGovernedHelperModel(settings, resolvedSmol?.model, modelRegistry.getAll(), settings.getModelRole("smol"));
+	}
 	if (resolvedSmol?.model) {
 		const apiKey = await modelRegistry.getApiKey(resolvedSmol.model);
 		if (apiKey) {

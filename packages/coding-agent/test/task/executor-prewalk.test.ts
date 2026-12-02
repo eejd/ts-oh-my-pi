@@ -64,6 +64,22 @@ describe("runSubprocess per-agent prewalk", () => {
 		return settings;
 	};
 
+	it("keeps governed exact children on their role while ordinary exact children prewalk", async () => {
+		for (const locked of [false, true]) {
+			const settings = withSmol(s => cfgTaskAgentPrewalk.set(s, { task: "on" }));
+			if (locked) {
+				settings.freezeGoverned(settings.snapshotGoverned());
+				settings.bindGovernedModels(new Map([["task", primary]]));
+			}
+			const { result, forwarded } = await spawn(
+				{ toolScope: "exact", tools: ["read", "yield"], prewalk: T }, settings,
+			);
+			expect(result.exitCode).toBe(0);
+			if (locked) expect(forwarded?.prewalk).toBeUndefined();
+			else expect(forwarded?.prewalk?.target).toMatchObject({ id: target.id, provider: target.provider });
+		}
+	});
+
 	it.each([
 		{
 			name: "resolves a frontmatter pattern",
@@ -309,6 +325,8 @@ describe("runSubprocess task.agentPrewalkAuto", () => {
 		/** Start on OpenRouter and use its native judge instead of TypeSafe. */
 		openRouter?: boolean;
 		smol?: string;
+		governed?: boolean;
+		exact?: boolean;
 	}
 
 	function autoSpawn(options: FixtureOptions) {
@@ -332,6 +350,10 @@ describe("runSubprocess task.agentPrewalkAuto", () => {
 			...(options.unconditional ? { "task.agentPrewalk": options.unconditional } : {}),
 			...(options.noJudge ? { "models.noJudge": true } : {}),
 		});
+		if (options.governed) {
+			settings.freezeGoverned(settings.snapshotGoverned());
+			settings.bindGovernedModels(new Map([["task", primary]]));
+		}
 		const fake = yieldingSession(["read", "todo", "yield"]);
 		// `description` suppresses the tiny-model label pass, which would issue a request this stub refuses.
 		return spawnWith(
@@ -343,7 +365,11 @@ describe("runSubprocess task.agentPrewalkAuto", () => {
 				settings,
 				modelRegistry: new ModelRegistry(authStorage, path.join(tempDir.path(), "models.yml")),
 				restrictToolNames: options.restrictToolNames,
-				agent: { ...taskAgent, model: [options.openRouter ? "openrouter/anthropic/claude-sonnet-4.6" : P] },
+				agent: {
+					...taskAgent,
+					...(options.exact ? { toolScope: "exact", tools: ["read", "yield"] } : {}),
+					model: [options.openRouter ? "openrouter/anthropic/claude-sonnet-4.6" : P],
+				},
 			},
 			fake,
 		);
@@ -360,6 +386,21 @@ describe("runSubprocess task.agentPrewalkAuto", () => {
 		expect(judged[0]?.request).toContain("trace the sync engine");
 		expect(judged[0]?.previous_request).toBeUndefined();
 		expect(fake.session.getActiveToolNames()).toContain("todo");
+	});
+
+	it("does not judge governed exact children while ordinary exact children may prewalk", async () => {
+		const judged = stubJudge([PREWALK]);
+		const ordinary = await autoSpawn({ auto: { task: "on" }, autoTarget: T, exact: true });
+		expect(ordinary.result.exitCode).toBe(0);
+		expect(ordinary.forwarded?.prewalk?.target.id).toBe(target.id);
+		expect(judged).toHaveLength(1);
+
+		authStorage?.close();
+		authStorage = undefined;
+		const governed = await autoSpawn({ auto: { task: "on" }, autoTarget: T, governed: true, exact: true });
+		expect(governed.result.exitCode).toBe(0);
+		expect(governed.forwarded?.prewalk).toBeUndefined();
+		expect(judged).toHaveLength(1);
 	});
 
 	it("hands a subagent off to the default target under @initial, since a subagent has no planner switch to undo", async () => {

@@ -33,6 +33,16 @@ afterEach(() => {
 });
 
 describe("SpeechEnhancer rewriting", () => {
+	it("suppresses governed rewrites before calling a model", async () => {
+		const model = getBundledModel("anthropic", "claude-sonnet-4-5")!;
+		const settings = Settings.isolated({ modelRoles: { tiny: `${model.provider}/${model.id}` } });
+		const registry = await createRegistry(settings, [model]);
+		const complete = vi.spyOn(ai, "completeSimple");
+		settings.freezeGoverned(settings.snapshotGoverned());
+		expect(await new SpeechEnhancer({ settings, registry, sessionId: "session" }).rewrite("hello")).toBeNull();
+		expect(complete).not.toHaveBeenCalled();
+	});
+
 	/** Rewrite `**text**` with `tiny` as the tiny role among `available`; returns the result and the completeSimple call. */
 	async function rewrite(tiny: Model, available: Model[], text: string) {
 		const settings = Settings.isolated({ modelRoles: { tiny: `${tiny.provider}/${tiny.id}` } });

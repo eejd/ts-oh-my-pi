@@ -87,6 +87,15 @@ describe("global --profile flag", () => {
 		await removeWithRetries(path.join(os.homedir(), configDir));
 	});
 
+	it.each(["--profile", "--alias"])("rejects %s with a governed root before profile activation", async flag => {
+		const errors = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		const before = getActiveProfile();
+		await runCli(["--agent", "manager", flag, "work"]);
+		expect(process.exitCode).toBe(1);
+		expect(errors.mock.calls.map(([chunk]) => String(chunk)).join("")).toContain("--agent cannot be combined");
+		expect(getActiveProfile()).toBe(before);
+	});
+
 	it.each(["flag", "environment"])("activates a profile from the %s before dispatch", async source => {
 		const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 		const argv = ["--version"];

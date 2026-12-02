@@ -98,6 +98,15 @@ describe("speech role candidate ordering", () => {
 });
 
 describe("tts speech chain execution", () => {
+	test("refuses governed speech before any synthesis or file write", async () => {
+		const synthesis = mockLocalSynthesis();
+		const settings = Settings.isolated();
+		settings.freezeGoverned(settings.snapshotGoverned());
+		await expect(speak(settings, { text: "Hello", output_path: "voice.wav" })).rejects.toThrow(/governed/);
+		expect(synthesis).not.toHaveBeenCalled();
+		expect(exists("voice.wav")).toBe(false);
+	});
+
 	test("uses the default local model for WAV output at the configured speed", async () => {
 		const synthesis = mockLocalSynthesis();
 		const { result, bodies } = await speak(Settings.isolated({ "tts.localSpeed": 1.2 }), {

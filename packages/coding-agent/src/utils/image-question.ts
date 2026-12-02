@@ -40,6 +40,7 @@ export interface ImageQuestionResult {
  * `images.questionRouting: active` allows only the active model.
  */
 export function resolveImageQuestionModel(session: ToolSession): ResolvedImageQuestionModel {
+	if (session.settings.governedFrozen) throw new ToolError("Image questions are unavailable in a governed session.");
 	const activeModelPattern = session.getActiveModelString?.() ?? session.getModelString?.();
 	if (cfgImagesQuestionRouting.get(session.settings) === "active") {
 		const active = session.getActiveModel?.();
@@ -124,6 +125,7 @@ export async function askImageQuestion(
 	signal: AbortSignal | undefined,
 	completeImpl: typeof completeSimple = completeSimple,
 ): Promise<ImageQuestionResult> {
+	if (session.settings.governedFrozen) throw new ToolError("Image questions are unavailable in a governed session.");
 	if (cfgImagesBlockImages.get(session.settings)) {
 		throw new ToolError(
 			"Image submission is disabled by settings (images.blockImages=true). Disable it to ask about images.",

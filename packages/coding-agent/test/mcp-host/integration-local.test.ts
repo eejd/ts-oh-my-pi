@@ -9,7 +9,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { disposeLocalMcpHost } from "@oh-my-pi/pi-coding-agent/mcp/host/local";
+import { disposeLocalMcpHost, drainReleasedLocalMcpUnits } from "@oh-my-pi/pi-coding-agent/mcp/host/local";
 import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
 import type { MCPTool } from "@oh-my-pi/pi-coding-agent/mcp/tool-bridge";
 import type { MCPStdioServerConfig } from "@oh-my-pi/pi-coding-agent/mcp/types";
@@ -74,6 +74,22 @@ describe("MCP through the in-process host", () => {
 		expect((await manager.waitForStartup(0)).connected.sort()).toEqual(Object.keys(configs).sort());
 		return manager;
 	}
+
+	it("waits for a released stdio child to receive SIGTERM", async () => {
+		const signalLog = path.join(cwd, "signals");
+		const manager = await connected({
+			legacy: { ...legacyConfig(), env: { OMP_TEST_MCP_SIGNAL_LOG: signalLog } },
+		});
+		const before = (await fs.readFile(signalLog, "utf8").catch(error => {
+			if (error.code === "ENOENT") return "";
+			throw error;
+		})).split("\n").filter(Boolean).length;
+		await manager.disconnectAll();
+		await drainReleasedLocalMcpUnits();
+		const signals = (await fs.readFile(signalLog, "utf8")).trim().split("\n");
+		expect(signals.length).toBe(before + 1);
+		expect(signals.at(-1)).toBe("SIGTERM");
+	}, TEST_TIMEOUT_MS);
 
 	async function call(manager: MCPManager, server: string, toolName: string): Promise<string> {
 		const tool = manager.getTools().find(tool => tool.mcpServerName === server && tool.mcpToolName === toolName);

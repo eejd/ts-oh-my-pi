@@ -105,6 +105,17 @@ async function speakEach(vocalizer: Vocalizer, ...utterances: string[]): Promise
 	}
 }
 
+test("suppresses governed vocalization without starting local or cloud synthesis", async () => {
+	const settings = cloudSettings();
+	const local = stubLocalStream();
+	const synthesize = vi.fn(async () => wavResult([0], 24_000));
+	const { vocalizer } = cloudVocalizer(settings, synthesize);
+	settings.freezeGoverned(settings.snapshotGoverned());
+	await speakEach(vocalizer, "Hello world.");
+	expect(local).not.toHaveBeenCalled();
+	expect(synthesize).not.toHaveBeenCalled();
+});
+
 describe("resolveVocalizerSpeechChain", () => {
 	const ids = (settings: Settings, provider?: string) =>
 		resolveVocalizerSpeechChain({

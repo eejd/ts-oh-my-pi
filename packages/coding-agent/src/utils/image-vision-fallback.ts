@@ -236,6 +236,7 @@ interface ImageDescriber {
 }
 
 async function createImageDescriber(deps: DescribeAttachedImagesDeps): Promise<ImageDescriber> {
+	if (deps.settings.governedFrozen) throw new Error("Image description is unavailable in a governed session.");
 	const localRoot = resolveLocalRoot(deps.localProtocolOptions);
 	const visionModel = resolveVisionModel(deps);
 	const apiKey = visionModel ? await deps.modelRegistry.getApiKey(visionModel, deps.sessionId) : undefined;

@@ -32,6 +32,15 @@ it.each([[true], [false]])(
 	},
 );
 
+it("suppresses automatic commit-message inference only in governed sessions", async () => {
+	const fixture = setup("fix scope handling");
+	const diff = "diff --git a/x b/x\n+change\n";
+	expect(await generateCommitMessage(diff, fixture.registry, fixture.settings)).toBe("fix scope handling");
+	fixture.settings.freezeGoverned(fixture.settings.snapshotGoverned());
+	expect(await generateCommitMessage(diff, fixture.registry, fixture.settings)).toBeNull();
+	expect(ai.completeSimple).toHaveBeenCalledTimes(1);
+});
+
 it("disables reasoning for titles even with an explicit smol effort", async () => {
 	const fixture = setup("<title>Investigate resolver</title>");
 	expect(await generateSessionTitle("Investigate resolver", fixture.registry, fixture.settings)).toBe(

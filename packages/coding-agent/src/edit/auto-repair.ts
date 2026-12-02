@@ -17,7 +17,7 @@ import { completeSimple, retryTransientCompletion } from "@oh-my-pi/pi-ai";
 import { diffLineRuns, editDiffString, parseCodeStatus } from "@oh-my-pi/pi-natives";
 import { logger, prompt } from "@oh-my-pi/pi-utils";
 import { cfgOffline } from "../config/auxiliary-model-policy";
-import { resolveRoleSelection } from "../config/model-resolver";
+import { assertGovernedHelperModel, resolveRoleSelection } from "../config/model-resolver";
 import type { WritethroughCallback } from "../lsp";
 import { journalCompletion } from "../session/model-usage-journal";
 import type { ToolSession } from "../tools";
@@ -356,6 +356,9 @@ export async function attemptEditAutoRepair(options: {
 		session.settings,
 		offline ? availableModels.filter(candidate => candidate.provider === activeProvider) : availableModels,
 	)?.model;
+	if (session.settings.governedFrozen) {
+		assertGovernedHelperModel(session.settings, model, registry.getAll(), session.settings.getModelRole("smol") || "@smol");
+	}
 	if (!model) return undefined;
 	const sessionId = session.getSessionId?.() ?? undefined;
 	// Resolve the key eagerly so the session-sticky credential is recorded and
