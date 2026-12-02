@@ -13,6 +13,7 @@ import { cfgAdvisorEnabled } from "@oh-my-pi/pi-coding-agent/advisor/settings";
 import type { EffectiveExtensionRoots } from "@oh-my-pi/pi-coding-agent/capability/types";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { parseModelPattern } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
+import { resolveNativeRootModels } from "@oh-my-pi/pi-coding-agent/main";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
 import type { PreparedExtension } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
@@ -566,7 +567,10 @@ describe("persisted subagent revival", () => {
 		expect((created.options?.modelPattern as string[])[0]).toBe("mock/switched");
 		const settings = Settings.isolated();
 		settings.freezeGoverned(settings.snapshotGoverned());
-		settings.bindGovernedModels(new Map([["worker", { ...admitted, thinkingLevel: Effort.Low }]]));
+		settings.bindGovernedModels(resolveNativeRootModels(
+			[{ name: "worker", description: "", source: "user", systemPrompt: "", model: ["mock/admitted:low"] }],
+			settings, stubRegistry([admitted, switched]),
+		));
 		await (await reviverFor(cwd, ref, { settings, modelRegistry: stubRegistry([admitted, switched]) }))(ref);
 		expect(created.options?.model).toEqual(admitted);
 		expect(created.options?.thinkingLevel).toBe(Effort.Low);

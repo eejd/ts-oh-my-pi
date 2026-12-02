@@ -4,6 +4,14 @@ import * as path from "node:path";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { loadMnemopiConfig, type MnemopiBackendConfig } from "@oh-my-pi/pi-coding-agent/mnemopi/config";
 import { getMemoriesDir } from "@oh-my-pi/pi-utils";
+it("refuses governed mnemopi endpoint configuration while ordinary configuration works", () => {
+	const ordinary = Settings.isolated();
+	expect(() => loadMnemopiConfig(ordinary, "/tmp/mnemopi-config-test")).not.toThrow();
+	const governed = Settings.isolated();
+	governed.freezeGoverned(governed.snapshotGoverned());
+	expect(() => loadMnemopiConfig(governed, "/tmp/mnemopi-config-test")).toThrow(/governed/);
+});
+
 
 function config(overrides: Record<string, unknown>, agentDir = "/tmp/mnemopi-config-test"): MnemopiBackendConfig {
 	return loadMnemopiConfig(Settings.isolated({ "mnemopi.scoping": "global", ...overrides }), agentDir);

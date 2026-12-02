@@ -56,6 +56,7 @@ import {
 	expandRoleAlias,
 	formatModelStringWithRouting,
 	getModelMatchPreferences,
+	isAmbiguousModelSelection,
 	modelSelectorProviderHint,
 	resolveAgentModelSelection,
 	resolveModelOverride,
@@ -1923,10 +1924,7 @@ export function resolveNativeRootModels(
 		});
 		const { model, thinkingLevel } = resolveModelOverride(selection.patterns, catalog, settings);
 		if (!model) throw new CliUsageError(`Native agent "${role.name}" did not resolve to a registered model.`);
-		const explicitlyQualified = selection.patterns.some(pattern =>
-			pattern === `${model.provider}/${model.id}` || pattern.startsWith(`${model.provider}/${model.id}:`),
-		);
-		if (!explicitlyQualified && models.some(candidate => candidate.id === model.id && candidate.provider !== model.provider)) {
+		if (isAmbiguousModelSelection(model, models, selection.patterns)) {
 			throw new CliUsageError(`Native agent "${role.name}" has an ambiguous model selector; specify provider/model.`);
 		}
 		identities.set(role.name, { provider: model.provider, id: model.id, thinkingLevel });

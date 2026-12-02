@@ -786,7 +786,9 @@ async function assertSymlinkWalkDirectory(acc: string, filePath: string): Promis
 // Settings Class
 // ═══════════════════════════════════════════════════════════════════════════
 // Child overlays need these controls locked too; other frozen roots have intentional spawn-time overrides.
-const GOVERNED_CHILD_FROZEN_PREFIXES = ["computer", "extendedContext", "providers.autoThinkingMaxEffort"] as const;
+const GOVERNED_CHILD_FROZEN_PREFIXES = [
+	"computer", "extendedContext", "providers.autoThinkingMaxEffort", "memory", "memories", "hindsight", "mnemopi",
+] as const;
 
 
 /**
@@ -826,8 +828,6 @@ export const GOVERNED_FROZEN_PREFIXES: readonly string[] = [
 	"edit.magic.model",
 	"sharpshooter.model",
 	"spotlight.model",
-	"mnemopi.llmModel",
-	"mnemopi.embeddingModel",
 	"temperature",
 	"topP",
 	"topK",
@@ -1403,6 +1403,15 @@ export class Settings {
 
 	governedModel(name: string): GovernedModelIdentity | undefined {
 		return this.#governedModels?.get(name) ?? this.#parent?.governedModel(name);
+	}
+	/** True only for an identity captured during this governed launch. */
+	hasGovernedModel(model: Pick<GovernedModelIdentity, "provider" | "id">): boolean {
+		if (this.#governedModels) {
+			for (const admitted of this.#governedModels.values()) {
+				if (admitted.provider === model.provider && admitted.id === model.id) return true;
+			}
+		}
+		return this.#parent?.hasGovernedModel(model) ?? false;
 	}
 
 

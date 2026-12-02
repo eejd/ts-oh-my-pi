@@ -24,8 +24,98 @@ import { cfgTemperature, cfgTopP, cfgTopK, cfgMinP, cfgPresencePenalty, cfgRepet
 import { cfgExtendedContext } from "@oh-my-pi/pi-coding-agent/session/context-settings";
 import { cfgComputerEnabled } from "@oh-my-pi/pi-coding-agent/tools/settings";
 import { cfgProvidersAutoThinkingMaxEffort } from "@oh-my-pi/pi-coding-agent/session/settings";
+import { cfgMemoryBackend } from "@oh-my-pi/pi-coding-agent/memory-backend/settings";
+import { cfgHindsightApiUrl } from "@oh-my-pi/pi-coding-agent/hindsight/settings";
+import { SpotlightClient } from "@oh-my-pi/pi-coding-agent/spotlight/client";
+import { localBackend } from "@oh-my-pi/pi-coding-agent/memory-backend/local-backend";
+import { resolveSharpshooterModel } from "@oh-my-pi/pi-coding-agent/sharpshooter/extract";
+import { resolveMemoryModel } from "@oh-my-pi/pi-coding-agent/memories";
 
 describe("governed native roots", () => {
+	it("refuses an unadmitted memory helper while ordinary selection works", async () => {
+		const admitted = getBundledModel("openai", "gpt-4o-mini")!;
+		const other = getBundledModel("openai", "gpt-5.2")!;
+		const registry = { getAll: () => [admitted, other] } as ModelRegistry;
+		const make = (settings: Settings) => ({ settings, model: admitted }) as never;
+		const ordinary = Settings.isolated({ modelRoles: { memory: `${other.provider}/${other.id}:high` } });
+		expect((await resolveMemoryModel({ modelRegistry: registry, session: make(ordinary), fallbackRole: "memory" }))?.id).toBe(other.id);
+		const governed = Settings.isolated({ modelRoles: { memory: `${other.provider}/${other.id}:high` } });
+		governed.freezeGoverned(governed.snapshotGoverned());
+		governed.bindGovernedModels(new Map([["worker", admitted]]));
+		await expect(resolveMemoryModel({ modelRegistry: registry, session: make(governed), fallbackRole: "memory" })).rejects.toThrow(/governed/);
+		const allowed = Settings.isolated({ modelRoles: { memory: `${admitted.provider}/${admitted.id}:high` } });
+		allowed.freezeGoverned(allowed.snapshotGoverned());
+		allowed.bindGovernedModels(new Map([["worker", admitted]]));
+		expect((await resolveMemoryModel({ modelRegistry: registry, session: make(allowed), fallbackRole: "memory" }))?.id).toBe(admitted.id);
+	});
+
+	it("refuses an unadmitted sharpshooter model while ordinary selection works", async () => {
+		const admitted = getBundledModel("openai", "gpt-4o-mini")!;
+		const other = getBundledModel("openai", "gpt-5.2")!;
+		const selector = `${other.provider}/${other.id}:high`;
+		const registry = { getAll: () => [admitted, other], getAvailable: () => [admitted, other] } as ModelRegistry;
+		const ordinary = Settings.isolated({ "sharpshooter.model": selector });
+		expect((await resolveSharpshooterModel(ordinary, registry))?.id).toBe(other.id);
+		const governed = Settings.isolated({ "sharpshooter.model": selector });
+		governed.freezeGoverned(governed.snapshotGoverned());
+		governed.bindGovernedModels(new Map([["worker", admitted]]));
+		await expect(resolveSharpshooterModel(governed, registry)).rejects.toThrow(/governed/);
+		const allowed = Settings.isolated({ "sharpshooter.model": `${admitted.provider}/${admitted.id}:high` });
+		allowed.freezeGoverned(allowed.snapshotGoverned());
+		allowed.bindGovernedModels(new Map([["worker", admitted]]));
+		expect((await resolveSharpshooterModel(allowed, registry))?.id).toBe(admitted.id);
+		const ambiguous = Settings.isolated({ "sharpshooter.model": admitted.id });
+		ambiguous.freezeGoverned(ambiguous.snapshotGoverned());
+		ambiguous.bindGovernedModels(new Map([["worker", admitted]]));
+		const duplicate = { ...admitted, provider: "other-provider" };
+		const ambiguousRegistry = { getAll: () => [admitted, duplicate], getAvailable: () => [admitted, duplicate] } as ModelRegistry;
+		await expect(resolveSharpshooterModel(ambiguous, ambiguousRegistry)).rejects.toThrow(/ambiguous/);
+	});
+
+	it("does not start spotlight or memory during governed root construction", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-native-helpers-"));
+		const auth = await discoverAuthStorage(dir);
+		const registry = new ModelRegistry(auth);
+		const warm = vi.spyOn(SpotlightClient.prototype, "warm").mockImplementation(() => {});
+		const memoryStarted = Promise.withResolvers<void>();
+		const memory = vi.spyOn(localBackend, "start").mockImplementation(() => { memoryStarted.resolve(); });
+		const sessions = [];
+		try {
+			for (const locked of [false, true]) {
+				const settings = Settings.isolated({ "spotlight.experiment.enabled": true, "memory.backend": "local" });
+				const { session } = await createAgentSession({
+					cwd: dir, agentDir: dir, modelRegistry: registry,
+					model: getBundledModel("openai", "gpt-4o-mini"), sessionManager: SessionManager.inMemory(),
+					settings, disableExtensionDiscovery: true, skills: [], contextFiles: [], promptTemplates: [],
+					slashCommands: [], enableLsp: false, rules: [], lockSessionState: locked,
+					...(locked ? { toolNames: ["read"], requireYieldTool: true, toolScope: { names: ["read", "yield"], mcpOrigins: {} } } : {}),
+					workspaceTree: { rootPath: dir, rendered: "", truncated: false, totalLines: 0, agentsMdFiles: [] },
+				});
+				sessions.push(session);
+				if (!locked) await memoryStarted.promise;
+				expect(warm).toHaveBeenCalledTimes(1);
+				expect(memory).toHaveBeenCalledTimes(1);
+			}
+		} finally {
+			for (const session of sessions) await session.dispose();
+			vi.restoreAllMocks();
+			auth.close();
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("freezes memory configuration while ordinary settings change", () => {
+		const ordinary = Settings.isolated();
+		cfgMemoryBackend.set(ordinary, "local");
+		cfgHindsightApiUrl.set(ordinary, "http://example.test");
+		expect(cfgMemoryBackend.get(ordinary)).toBe("local");
+		expect(cfgHindsightApiUrl.get(ordinary)).toBe("http://example.test");
+		const frozen = Settings.isolated();
+		frozen.freezeGoverned(frozen.snapshotGoverned());
+		expect(() => cfgMemoryBackend.set(frozen, "local")).toThrow(SettingsFrozenError);
+		expect(() => cfgHindsightApiUrl.set(frozen, "http://example.test")).toThrow(SettingsFrozenError);
+	});
+
 	it("requires the actual root model to match its admitted provider and id", () => {
 		const admitted = { provider: "first", id: "shared" };
 		expect(() => assertNativeRootIdentity({ ...admitted }, admitted)).not.toThrow();
@@ -331,6 +421,15 @@ describe("governed native roots", () => {
 			await expect(applyNativeRootAgent(parseArgs(["--agent", "native-manager"]), options, settings)).rejects.toThrow(/not a discovered agent/);
 			fs.writeFileSync(file, role("[native-worker]"));
 			fs.writeFileSync(path.join(agents, "native-worker.md"),
+				"---\nname: native-worker\ndescription: test\ntoolScope: exact\ntools: [read]\nmodel: openai/gpt-4o-mini:high\n---\nworker");
+			const workerFile = path.join(agents, "native-worker.md");
+			fs.writeFileSync(workerFile,
+				"---\nname: native-worker\ndescription: test\ntoolScope: exact\ntools: [read]\nmodel: openai/gpt-4o-mini\n---\nworker");
+			await expect(applyNativeRootAgent(parseArgs(["--agent", "native-manager"]), options, settings)).rejects.toThrow(/explicit thinking suffix/);
+			fs.writeFileSync(workerFile,
+				"---\nname: native-worker\ndescription: test\ntoolScope: exact\ntools: [read]\nmodel: openai/gpt-4o-mini:high\nthinking: low\n---\nworker");
+			await expect(applyNativeRootAgent(parseArgs(["--agent", "native-manager"]), options, settings)).rejects.toThrow(/thinking/);
+			fs.writeFileSync(workerFile,
 				"---\nname: native-worker\ndescription: test\ntoolScope: exact\ntools: [read]\nmodel: openai/gpt-4o-mini:high\n---\nworker");
 			// A generic startup resolution made before role admission must not survive.
 			options.prewalk = {} as NonNullable<typeof options.prewalk>;

@@ -27,7 +27,7 @@ import { splitMagicSections } from "./magic-sections";
 import { ToolError } from "../tools/tool-errors";
 import { isEnoent, prompt, stableStringifyJson } from "@oh-my-pi/pi-utils";
 import { cfgOffline } from "../config/auxiliary-model-policy";
-import { getModelMatchPreferences, resolveModelRoleValue, resolveRoleSelection } from "../config/model-resolver";
+import { assertGovernedHelperModel, getModelMatchPreferences, resolveModelRoleValue, resolveRoleSelection } from "../config/model-resolver";
 import { journalCompletion } from "../session/model-usage-journal";
 import type { ToolSession } from "../tools";
 import { resolvePlanPath } from "../tools/plan-mode-guard";
@@ -346,6 +346,7 @@ async function resolveApplier(session: ToolSession, signal?: AbortSignal): Promi
 			})
 		: resolveRoleSelection(["smol"], session.settings, pool);
 	const model = resolved?.model;
+	assertGovernedHelperModel(session.settings, model, session.settings.governedFrozen ? registry?.getAll() ?? [] : pool, selector ?? session.settings.getModelRole("smol"));
 	// Typing a described change needs no deliberation: reasoning runs only when the selector asks (`…:low`).
 	const reasoning = toReasoningEffort(concreteThinkingLevel(resolved?.thinkingLevel));
 	if (!registry || !model) {

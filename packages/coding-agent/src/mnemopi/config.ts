@@ -70,6 +70,7 @@ export interface MnemopiBackendConfig {
 }
 
 export function loadMnemopiConfig(settings: Settings, agentDir: string): MnemopiBackendConfig {
+	if (settings.governedFrozen) throw new Error("Mnemopi is unavailable in a governed session.");
 	const configuredDbPath = cfgMnemopiDbPath.get(settings);
 	const cwd = settings.getCwd();
 	const scoping = cfgMnemopiScoping.get(settings);

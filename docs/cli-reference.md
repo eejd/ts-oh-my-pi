@@ -80,6 +80,11 @@ Argument handling:
 | `--session-dir <dir>` | Directory for session storage and lookup.                                                    |
 | `--no-session`        | Don't save the session (ephemeral).                                                          |
 
+In governed sessions, registry-backed auxiliary inference is allowed only when its
+resolved provider and model match an admitted role. Spotlight and Mnemopi use
+separate endpoint clients and are unavailable in governed sessions; their
+background startup is suppressed.
+
 #### Session history
 
 | Flag                                    | Description                                                                                                                                                                                                                                                                                                   |
