@@ -1,18 +1,19 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { parseArgs } from "@oh-my-pi/pi-coding-agent/cli/args";
 import { Settings, SettingsFrozenError } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { cfgEnabledModels, cfgModelRoles } from "@oh-my-pi/pi-coding-agent/config/model-settings";
-import { applyNativeRootAgent, rejectNativeRootOverrides, resolveNativeRootModels } from "@oh-my-pi/pi-coding-agent/main";
+import { applyNativeRootAgent, assertNativeRootIdentity, rejectNativeRootOverrides, resolveNativeRootModels } from "@oh-my-pi/pi-coding-agent/main";
 import { createAgentSession, discoverAuthStorage } from "@oh-my-pi/pi-coding-agent/sdk";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { discoverAgents, pinGovernedAgents } from "@oh-my-pi/pi-coding-agent/task/discovery";
 import { cfgTaskMaxConcurrency } from "@oh-my-pi/pi-coding-agent/task/settings";
-import { BUILTIN_SLASH_COMMANDS_INTERNAL, executeBuiltinSlashCommand, isGovernedBuiltinBlocked } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
+import { BUILTIN_SLASH_COMMANDS_INTERNAL, executeBuiltinSlashCommand, executeViewedBuiltinSlashCommand, isGovernedBuiltinBlocked } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
 import { executeAcpBuiltinSlashCommand } from "@oh-my-pi/pi-coding-agent/slash-commands/acp-builtins";
 import { SelectorController } from "@oh-my-pi/pi-coding-agent/modes/controllers/selector-controller";
 import { cfgEditMagicModel } from "@oh-my-pi/pi-coding-agent/edit/settings";
@@ -20,12 +21,76 @@ import { cfgSharpshooterModel } from "@oh-my-pi/pi-coding-agent/sharpshooter/set
 import { cfgSpotlightModel } from "@oh-my-pi/pi-coding-agent/spotlight/settings";
 import { cfgMnemopiLlmModel, cfgMnemopiEmbeddingModel } from "@oh-my-pi/pi-coding-agent/mnemopi/settings";
 import { cfgTemperature, cfgTopP, cfgTopK, cfgMinP, cfgPresencePenalty, cfgRepetitionPenalty } from "@oh-my-pi/pi-coding-agent/session/settings";
+import { cfgExtendedContext } from "@oh-my-pi/pi-coding-agent/session/context-settings";
+import { cfgComputerEnabled } from "@oh-my-pi/pi-coding-agent/tools/settings";
+import { cfgProvidersAutoThinkingMaxEffort } from "@oh-my-pi/pi-coding-agent/session/settings";
 
 describe("governed native roots", () => {
+	it("requires the actual root model to match its admitted provider and id", () => {
+		const admitted = { provider: "first", id: "shared" };
+		expect(() => assertNativeRootIdentity({ ...admitted }, admitted)).not.toThrow();
+		expect(() => assertNativeRootIdentity({ provider: "second", id: "shared" }, admitted)).toThrow(/admitted/);
+		expect(() => assertNativeRootIdentity(undefined, admitted)).toThrow(/admitted/);
+	});
+
+	it.each(["fast", "ultrafast", "slow", "computer", "extended-context"])(
+		"refuses /%s for a focused governed child while ordinary control changes",
+		async command => {
+			for (const locked of [false, true]) {
+				const settings = Settings.isolated();
+				if (locked) settings.freezeGoverned(settings.snapshotGoverned());
+				const change = vi.fn(() => true);
+				const viewed = {
+					settings, sessionManager: { getCwd: () => "/tmp" }, model: { provider: "openai" },
+					isFastModeEnabled: () => false, isUltrafastModeEnabled: () => false, isSlowModeEnabled: () => false,
+					setFastMode: change, setUltrafastMode: change, setSlowMode: change,
+					getEvalPreludes: () => [{ name: "computer" }],
+				};
+				const errors: string[] = [];
+				const runtime = { draftDetached: true, ctx: {
+					viewSession: viewed, showError: (message: string) => errors.push(message), showStatus: () => {},
+				} };
+				expect(await executeViewedBuiltinSlashCommand(`/${command} on`, runtime as never)).toBe(true);
+				if (locked) {
+					expect(errors).toHaveLength(1);
+					expect(change).not.toHaveBeenCalled();
+					expect(cfgComputerEnabled.get(settings)).toBe(false);
+					expect(cfgExtendedContext.get(settings)).toBe(false);
+				} else if (command === "computer") expect(cfgComputerEnabled.get(settings)).toBe(true);
+				else if (command === "extended-context") expect(cfgExtendedContext.get(settings)).toBe(true);
+				else expect(change).toHaveBeenCalledWith(true);
+			}
+		},
+	);
+
+	it("freezes child computer, extended context, and auto effort settings", () => {
+		const ordinary = Settings.isolated();
+		const root = Settings.isolated();
+		root.freezeGoverned(root.snapshotGoverned());
+		const child = root.overlay();
+		for (const settings of [ordinary, child]) {
+			const set = () => {
+				cfgComputerEnabled.set(settings, true);
+				cfgExtendedContext.set(settings, true);
+				cfgProvidersAutoThinkingMaxEffort.set(settings, "max");
+			};
+			if (settings === ordinary) {
+				set();
+				expect(cfgComputerEnabled.get(settings)).toBe(true);
+				expect(cfgExtendedContext.get(settings)).toBe(true);
+				expect(cfgProvidersAutoThinkingMaxEffort.get(settings)).toBe("max");
+			} else {
+				expect(() => cfgComputerEnabled.set(settings, true)).toThrow(SettingsFrozenError);
+				expect(() => cfgExtendedContext.set(settings, true)).toThrow(SettingsFrozenError);
+				expect(() => cfgProvidersAutoThinkingMaxEffort.set(settings, "max")).toThrow(SettingsFrozenError);
+			}
+		}
+	});
+
 	it("classifies every builtin command for governed execution", () => {
-		const blocked = "add-dir advisor agents branch cleanse computer delete effort extensions fast fork goal guided-goal handoff join live loop marketplace mcp model modelpreset move new omfg plan plan-review plugins prewalk ratchet reload-plugins remove-dir restart resume security setup skills slow switch tan tree ultrafast vibe wt".split(" ");
+		const blocked = "add-dir advisor agents branch cleanse computer delete effort extended-context extensions fast fork goal guided-goal handoff join live loop marketplace mcp model modelpreset move new omfg plan plan-review plugins prewalk ratchet reload-plugins remove-dir restart resume security setup skills slow switch tan tree ultrafast vibe wt".split(" ");
 		// Observation, display, and in-place context controls do not replace role/model/tool authority.
-		const observation = "browser changelog clear context copy debug dirs dump extended-context fresh hotkeys jobs open pause record settings shake stats tools trace usage".split(" ");
+		const observation = "browser changelog clear context copy debug dirs dump fresh hotkeys jobs open pause record settings shake stats tools trace usage".split(" ");
 		// These accept attended operator actions or prompt text, but do not grant the model additional tools.
 		const operator = "btw collab commit compact exit export force forget-approvals git hub leave local login logout memory pin queue quit rename retry schedule session share skillful ssh todo unpin".split(" ");
 		const classified = [...blocked, ...observation, ...operator];
@@ -45,7 +110,7 @@ describe("governed native roots", () => {
 		expect(() => resolveNativeRootModels([role as never], Settings.isolated(), registry)).toThrow(/ambiguous/);
 		const qualified = { ...role, model: [`${model.provider}/${model.id}:high`] };
 		expect(resolveNativeRootModels([qualified as never], Settings.isolated(), registry).get("worker"))
-			.toEqual({ provider: model.provider, id: model.id });
+			.toEqual({ provider: model.provider, id: model.id, thinkingLevel: Effort.High });
 	});
 
 	it.each(["ratchet", "omfg", "add-dir", "remove-dir", "computer", "skills"])(
@@ -325,6 +390,7 @@ describe("governed native roots", () => {
 			ordinary.setThinkingLevel("auto");
 			await expect(child.applyAgentModelChange({ effort: "auto" })).rejects.toThrow(/locked/);
 			expect(() => child.setThinkingLevel("auto")).toThrow(/locked/);
+			expect(() => child.setServiceTierFamily("openai", "priority")).toThrow(/locked/);
 			expect(ordinary.configuredThinkingLevel()).toBe("auto");
 			await ordinary.setModelTemporary(otherModel);
 			expect(ordinary.model?.id).toBe(otherModel.id);

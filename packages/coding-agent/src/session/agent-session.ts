@@ -9118,7 +9118,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	#assertGovernedLaunchState(action: string): void {
-		if (this.#lockSessionState) {
+		if (this.#lockSessionState || this.settings.governedFrozen) {
 			throw new Error(`Cannot ${action}: a governed native root runs from its launch-time settings and is locked.`);
 		}
 	}

@@ -98,6 +98,7 @@ const FROZEN_SETTING_COMMANDS: ReadonlySet<string> = new Set([
 	"add-dir",
 	"remove-dir",
 	"computer",
+	"extended-context",
 	"live",
 	"skills",
 	// Re-discover agents / plugins / MCP servers of the running root.
@@ -298,6 +299,11 @@ export async function executeViewedBuiltinSlashCommand(
 	if (parsed.args.length > 0 && !command.allowArgs) return false;
 	const viewed = runtime.ctx.viewSession;
 	if (!isLocalAgentSession(viewed)) return false;
+	if (viewed.settings.governedFrozen && isGovernedBuiltinBlocked(command.name, parsed.args)) {
+		runtime.ctx.showError(`/${command.name} is unavailable in a governed native root.`);
+		clearSubmittedText(runtime);
+		return true;
+	}
 	const ctx = runtime.ctx;
 	const result = await command.handle(
 		parsed,

@@ -35,6 +35,7 @@ import {
 import { pollFile } from "@oh-my-pi/pi-natives/file-poll";
 import { withFileLock } from "@oh-my-pi/pi-utils/file-lock";
 import { JSONC, YAML } from "bun";
+import type { ConfiguredThinkingLevel } from "../utils/render-utils";
 import { configOverlayPaths, readConfigOverlay } from "./config-overlays";
 import { invalidate as invalidateCapabilityFsCache } from "../capability/fs";
 import { type Settings as SettingsCapabilityItem, settingsCapability } from "../capability/settings";
@@ -784,6 +785,9 @@ async function assertSymlinkWalkDirectory(acc: string, filePath: string): Promis
 // ═══════════════════════════════════════════════════════════════════════════
 // Settings Class
 // ═══════════════════════════════════════════════════════════════════════════
+// Child overlays need these controls locked too; other frozen roots have intentional spawn-time overrides.
+const GOVERNED_CHILD_FROZEN_PREFIXES = ["computer", "extendedContext", "providers.autoThinkingMaxEffort"] as const;
+
 
 /**
  * Settings subtrees (id prefixes) a governed native root freezes at launch: the role map and every
@@ -818,6 +822,7 @@ export const GOVERNED_FROZEN_PREFIXES: readonly string[] = [
 	"disabledExtensions",
 	"systemPromptTemplates",
 	"find.verifyModel",
+	...GOVERNED_CHILD_FROZEN_PREFIXES,
 	"edit.magic.model",
 	"sharpshooter.model",
 	"spotlight.model",
@@ -835,6 +840,12 @@ export const GOVERNED_FROZEN_PREFIXES: readonly string[] = [
 export interface GovernedSnapshot {
 	ownRoles: string[];
 	values: Array<{ segments: string[]; value: unknown }>;
+}
+
+export interface GovernedModelIdentity {
+	readonly provider: string;
+	readonly id: string;
+	readonly thinkingLevel?: ConfiguredThinkingLevel;
 }
 
 /** Thrown when a frozen setting is written on a governed native root's settings. */
@@ -908,7 +919,7 @@ export class Settings {
 	#childForwarders = new Set<SettingChangeListener>();
 	/** Instance this overlay reads through to ({@link overlay}); overlays never persist or write back. */
 	#parent: Settings | undefined;
-	#governedModels?: ReadonlyMap<string, Readonly<{ provider: string; id: string }>>;
+	#governedModels?: ReadonlyMap<string, GovernedModelIdentity>;
 	/** A subagent-derived view inherits its parent's grant authority; host-created overlays do not. */
 	#derived = false;
 	/** Parent {@link revision} `#merged` was last built from; any other parent revision re-merges. */
@@ -1381,21 +1392,24 @@ export class Settings {
 		return this.#frozen !== undefined || (this.#parent?.governedFrozen ?? false);
 	}
 	/** Install concrete role identities once, after admission has resolved the registry. */
-	bindGovernedModels(models: ReadonlyMap<string, Readonly<{ provider: string; id: string }>>): void {
+	bindGovernedModels(models: ReadonlyMap<string, GovernedModelIdentity>): void {
 		if (!this.governedFrozen || this.#parent || this.#governedModels) {
 			throw new Error("Governed model identities may only be bound once to a frozen root.");
 		}
 		this.#governedModels = new Map(
-			[...models].map(([name, model]) => [name, Object.freeze({ provider: model.provider, id: model.id })]),
+			[...models].map(([name, model]) => [name, Object.freeze({ provider: model.provider, id: model.id, thinkingLevel: model.thinkingLevel })]),
 		);
 	}
 
-	governedModel(name: string): Readonly<{ provider: string; id: string }> | undefined {
+	governedModel(name: string): GovernedModelIdentity | undefined {
 		return this.#governedModels?.get(name) ?? this.#parent?.governedModel(name);
 	}
 
 
 	#assertNotFrozen(setting: AnySetting): void {
+		if (this.governedFrozen && GOVERNED_CHILD_FROZEN_PREFIXES.some(
+			prefix => setting.id === prefix || setting.id.startsWith(`${prefix}.`),
+		)) throw new SettingsFrozenError(setting.id);
 		const frozen = this.#frozen;
 		if (!frozen) return;
 		const own = setting.segments;

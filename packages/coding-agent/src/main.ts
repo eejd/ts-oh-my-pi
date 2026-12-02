@@ -1910,10 +1910,10 @@ export function resolveNativeRootModels(
 	agents: readonly AgentDefinition[],
 	settings: Settings,
 	registry: Pick<ModelRegistry, "getAll">,
-): Map<string, { provider: string; id: string }> {
+): Map<string, { provider: string; id: string; thinkingLevel?: ConfiguredThinkingLevel }> {
 	const models = registry.getAll();
 	const catalog = { getAvailable: () => models };
-	const identities = new Map<string, { provider: string; id: string }>();
+	const identities = new Map<string, { provider: string; id: string; thinkingLevel?: ConfiguredThinkingLevel }>();
 	for (const role of agents) {
 		const selection = resolveAgentModelSelection({
 			settingsOverride: cfgTaskAgentModelOverrides.get(settings)[role.name],
@@ -1921,7 +1921,7 @@ export function resolveNativeRootModels(
 			settings,
 			fallbackModelPattern: settings.getModelRole("default"),
 		});
-		const model = resolveModelOverride(selection.patterns, catalog, settings).model;
+		const { model, thinkingLevel } = resolveModelOverride(selection.patterns, catalog, settings);
 		if (!model) throw new CliUsageError(`Native agent "${role.name}" did not resolve to a registered model.`);
 		const explicitlyQualified = selection.patterns.some(pattern =>
 			pattern === `${model.provider}/${model.id}` || pattern.startsWith(`${model.provider}/${model.id}:`),
@@ -1929,9 +1929,19 @@ export function resolveNativeRootModels(
 		if (!explicitlyQualified && models.some(candidate => candidate.id === model.id && candidate.provider !== model.provider)) {
 			throw new CliUsageError(`Native agent "${role.name}" has an ambiguous model selector; specify provider/model.`);
 		}
-		identities.set(role.name, { provider: model.provider, id: model.id });
+		identities.set(role.name, { provider: model.provider, id: model.id, thinkingLevel });
 	}
 	return identities;
+}
+
+/** Fail admission if session startup selected a different concrete root model. */
+export function assertNativeRootIdentity(
+	actual: { provider: string; id: string } | undefined,
+	expected: { provider: string; id: string } | undefined,
+): void {
+	if (!actual || !expected || actual.provider !== expected.provider || actual.id !== expected.id) {
+		throw new CliUsageError("Native root did not start on its admitted concrete model.");
+	}
 }
 
 /**
@@ -2732,11 +2742,7 @@ export async function runRootCommand(
 				await hydrateLaunchModelCaches();
 				const identities = resolveNativeRootModels(nativeRoot.agents, settingsInstance, modelRegistry);
 				settingsInstance.bindGovernedModels(identities);
-				if (!session.model) throw new CliUsageError(`Native agent "${initialArgs.agent}" did not resolve to an available model.`);
-				const rootIdentity = identities.get(initialArgs.agent!.trim());
-				if (!rootIdentity || session.model.provider !== rootIdentity.provider || session.model.id !== rootIdentity.id) {
-					throw new CliUsageError("Native root did not start on its admitted concrete model.");
-				}
+				assertNativeRootIdentity(session.model, identities.get(initialArgs.agent!.trim()));
 			} catch (error) {
 				// Admission has not completed: close the root-owned manager before
 				// unwinding, even if session disposal cannot reach its SDK disposer.

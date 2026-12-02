@@ -9,6 +9,7 @@ import { createMockModel, registerMockApi } from "@oh-my-pi/pi-ai/providers/mock
 import { closeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { resolveNativeRootModels } from "@oh-my-pi/pi-coding-agent/main";
 import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
 import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
 import { createAgentSession } from "@oh-my-pi/pi-coding-agent/sdk";
@@ -68,7 +69,12 @@ it.each([false, true])("runs a depth-two exact task chain through local MCP (gov
 				["worker", resolveExactMcpOrigins(worker.tools!, manager.getTools())],
 			]));
 			settings.freezeGoverned(settings.snapshotGoverned());
-			settings.bindGovernedModels(new Map(["manager", "integrator", "worker"].map(name => [name, mock])));
+			const identities = resolveNativeRootModels(
+				[role("manager", ["task", "yield"], ["integrator"]), integrator, worker],
+				settings,
+				{ getAll: () => [mock] },
+			);
+			settings.bindGovernedModels(identities);
 		}
 		const result = await runSubprocess({ cwd: root, artifactsDir: path.join(root, "artifacts"), agent: role("manager", ["task", "yield"], ["integrator"]), inheritedSessionAgents: [integrator, worker], task: "manager-marker", index: 0, id: "Manager", modelOverride: "mock/mock-model", authStorage: auth, modelRegistry: registry, settings, mcpManager: manager, enableLsp: false, enableIrc: false });
 		if (result.exitCode !== 0) throw new Error(`chain failed: ${result.stderr} ${result.output}`);
