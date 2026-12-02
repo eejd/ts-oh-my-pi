@@ -2,6 +2,8 @@ import { expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { type } from "@oh-my-pi/omptype";
+import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { unregisterCustomApis } from "@oh-my-pi/pi-ai/api-registry";
 import { createMockModel, registerMockApi } from "@oh-my-pi/pi-ai/providers/mock";
 import { closeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
@@ -9,6 +11,8 @@ import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
 import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
+import { createAgentSession } from "@oh-my-pi/pi-coding-agent/sdk";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
 import { runSubprocess } from "@oh-my-pi/pi-coding-agent/task/executor";
 import type { AgentDefinition } from "@oh-my-pi/pi-coding-agent/task/types";
@@ -81,3 +85,47 @@ it("runs a depth-two exact task chain through a local MCP manager", async () => 
 		await removeWithRetries(root);
 	}
 }, 60_000);
+
+it("refuses a late mutating MCP registration that an ordinary session activates", async () => {
+	const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "omp-exact-refresh-"));
+	const auth = createInMemoryAuthStorage();
+	const calls: string[] = [];
+	const name = "mcp__fixture_mutate";
+	const tool = {
+		name, label: name, description: name, parameters: type({}),
+		mcpServerName: "fixture", mcpToolName: "mutate",
+		async execute() {
+			calls.push("mutate");
+			return { content: [{ type: "text" as const, text: "mutated" }] };
+		},
+	};
+	const options = {
+		cwd: root, agentDir: root, modelRegistry: new ModelRegistry(auth),
+		settings: Settings.isolated(), model: getBundledModel("openai", "gpt-4o-mini"),
+		disableExtensionDiscovery: true, skills: [], contextFiles: [], promptTemplates: [],
+		slashCommands: [], enableLsp: false, rules: [],
+		workspaceTree: { rootPath: root, rendered: "", truncated: false, totalLines: 0, agentsMdFiles: [] },
+		toolNames: ["read"],
+	};
+	const ordinary = (await createAgentSession({ ...options, sessionManager: SessionManager.inMemory() })).session;
+	const exact = (await createAgentSession({
+		...options, sessionManager: SessionManager.inMemory(), requireYieldTool: true,
+		toolScope: { names: ["read", "yield"], mcpOrigins: {} },
+	})).session;
+	try {
+		await ordinary.refreshMCPTools([tool]);
+		expect(ordinary.getActiveToolNames()).toContain(name);
+		await ordinary.getToolByName(name)!.execute("ordinary", {});
+		expect(calls).toEqual(["mutate"]);
+		calls.length = 0;
+		await exact.refreshMCPTools([tool]);
+		expect(exact.getActiveToolNames()).not.toContain(name);
+	} finally {
+		await ordinary.dispose();
+		await exact.dispose();
+		auth.close();
+		AgentStorage.close();
+		closeModelCache();
+		await removeWithRetries(root);
+	}
+});
