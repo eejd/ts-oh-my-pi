@@ -85,11 +85,12 @@ describe("governed native roots", () => {
 
 	it("refuses session, model and new mode commands before dispatch", async () => {
 		const errors: string[] = [];
-		let cleanses = 0;
+		let cleanses = 0, live = 0;
 		const ctx = {
 			session: { sessionStateLocked: true },
 			showError: (message: string) => errors.push(message),
 			handleCleanseCommand: () => { cleanses++; },
+			handleLiveCommand: () => { live++; },
 		};
 		const commands = [
 			"/new", "/delete", "/handoff", "/resume", "/branch", "/fork", "/tree", "/move",
@@ -97,15 +98,18 @@ describe("governed native roots", () => {
 			"/model", "/switch", "/plan", "/prewalk", "/modelpreset", "/effort", "/plan-review",
 			"/vibe", "/goal", "/guided-goal", "/loop", "/agents", "/advisor", "/fast", "/ultrafast",
 			"/setup", "/slow", "/security", "/reload-plugins", "/marketplace", "/plugins", "/mcp",
-			"/extensions", "/cleanse",
+			"/extensions", "/cleanse", "/live",
 		];
 		for (const command of commands) {
 			expect(await executeBuiltinSlashCommand(command, { ctx: ctx as never, draftDetached: true })).toBe(true);
 		}
 		expect(cleanses).toBe(0);
+		expect(live).toBe(0);
 		ctx.session.sessionStateLocked = false;
 		expect(await executeBuiltinSlashCommand("/cleanse", { ctx: ctx as never, draftDetached: true })).toBe(true);
 		expect(cleanses).toBe(1);
+		expect(await executeBuiltinSlashCommand("/live", { ctx: ctx as never, draftDetached: true })).toBe(true);
+		expect(live).toBe(1);
 		expect(errors).toHaveLength(commands.length);
 	});
 

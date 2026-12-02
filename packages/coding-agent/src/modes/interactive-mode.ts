@@ -7235,6 +7235,7 @@ export class InteractiveMode implements InteractiveModeContext {
 
 	/** Why live mode cannot start right now, or `undefined` when it can. */
 	#liveStartBlocker(): string | undefined {
+		if (this.session.sessionStateLocked) return "Live mode is unavailable in a governed native root.";
 		return this.#dictationStarting || (this.#sttController && this.#sttController.state !== "idle")
 			? "Finish the current speech-to-text capture before starting live mode."
 			: undefined;

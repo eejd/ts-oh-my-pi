@@ -98,6 +98,7 @@ const FROZEN_SETTING_COMMANDS: ReadonlySet<string> = new Set([
 	"add-dir",
 	"remove-dir",
 	"computer",
+	"live",
 	"skills",
 	// Re-discover agents / plugins / MCP servers of the running root.
 	"reload-plugins",

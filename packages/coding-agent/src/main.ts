@@ -2692,6 +2692,7 @@ export async function runRootCommand(
 		} catch (error) {
 			unpinAgents?.();
 			await nativeRootMcp?.disconnectAll().catch(error => logger.warn("Native root MCP disconnect failed", { error: String(error) }));
+			if (nativeRoot) throw error; // Never retry with ungoverned startup options.
 			if (!isInteractive || !autoResumed || !sessionManager || !(error instanceof SessionModelRestoreError)) {
 				if (isRpcMode(mode) && error instanceof SessionModelRestoreError) {
 					await writeRpcModelRestoreNotice(error.message);
