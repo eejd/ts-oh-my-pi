@@ -418,3 +418,15 @@ describe("runSubprocess task.agentPrewalkAuto", () => {
 		expect(forwarded?.prewalk).toBeUndefined();
 	});
 });
+
+it("keeps ordinary exact child prewalk available", async () => {
+	const settings = Settings.isolated();
+	cfgTaskAgentPrewalk.set(settings, { task: T });
+	const { result, forwarded } = await spawnWith({
+		settings,
+		modelRegistry: fakeModelRegistry([primary, target]),
+		agent: { ...taskAgent, model: [P], toolScope: "exact", tools: ["read", "yield"], prewalk: T },
+	});
+	expect(result.exitCode).toBe(0);
+	expect(forwarded?.prewalk?.target).toMatchObject({ id: target.id, provider: target.provider });
+});
