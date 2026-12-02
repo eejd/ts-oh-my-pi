@@ -190,6 +190,48 @@ describe("focused subagent view slash commands", () => {
 		expect(main.cycleRoleModels).not.toHaveBeenCalled();
 	});
 
+	it("blocks focused effort and model controls for a governed root, but not an ordinary root", async () => {
+		const state = beginSettingsTest();
+		try {
+			await Settings.init({ inMemory: true });
+			for (const locked of [false, true]) {
+				const t = createFocused(
+					{
+						getAvailableEffortSelectors: () => ["high"],
+						setThinkingLevel: vi.fn(),
+						cycleThinkingLevel: vi.fn(() => "high"),
+						cycleRoleModels: vi.fn(async () => ({ role: "slow" })),
+					},
+					{ statusLine: { refresh: vi.fn() }, showModelCycleTrack: vi.fn() },
+					{ sessionStateLocked: locked },
+				);
+				t.controller.setThinkingFromComposer("high");
+				t.controller.cycleThinkingLevel();
+				await t.controller.cycleRoleModel();
+				expect(t.view.setThinkingLevel).toHaveBeenCalledTimes(locked ? 0 : 1);
+				expect(t.view.cycleThinkingLevel).toHaveBeenCalledTimes(locked ? 0 : 1);
+				expect(t.view.cycleRoleModels).toHaveBeenCalledTimes(locked ? 0 : 1);
+			}
+		} finally {
+			restoreSettingsTestState(state);
+		}
+	});
+
+	it.each(["/effort high", "/model", "/switch"])(
+		"refuses %s at the input controller for a governed focused view",
+		async command => {
+			const t = createFocused(
+				{ setThinkingLevel: vi.fn(), getAvailableEffortSelectors: () => ["high"] },
+				{},
+				{ sessionStateLocked: true },
+			);
+			await t.submit(command);
+			expect(t.view.setThinkingLevel).not.toHaveBeenCalled();
+			expect(t.mocks.showModelSelector).not.toHaveBeenCalled();
+			expect(t.view.prompt).not.toHaveBeenCalled();
+		},
+	);
+
 	it.each(["/compact", "/usage reset", "/usage reset anthropic/active", "/jobs kill all", "/jobs kill job-1"])(
 		"keeps %p gated to the main session, draft intact",
 		async text => {

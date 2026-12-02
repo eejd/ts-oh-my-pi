@@ -50,6 +50,12 @@ Parsing comes from frontmatter via `parseAgentFields()` (`src/discovery/helpers.
 - `task.agentPrewalkAuto` is a settings-only record (agent name → `"on"` / `"off"` / pattern; no frontmatter field) that judges per assignment instead of arming unconditionally. For an agent whose frontmatter, `task.prewalk` and `task.agentPrewalk` resolve to nothing, an entry of `"on"` or a pattern sends the assignment text once to the same native judge used by auto-prewalk, at spawn; `"on"` hands off to `prewalk.autoTarget` and any other value is the target model pattern or role. An unconditional prewalk wins and is never judged. See [Subagent prewalk](./prewalk.md#subagent-prewalk).
 - `advisor: true` pairs spawned sessions of the agent with an advisor running the model resolved for the `advisor` role; a string value (e.g. `advisor: "deepseek/deepseek-v4-flash"` or `advisor: "@smol:high"`) sets an explicit advisor model pattern (optional `:level` suffix), applied as the spawned session's `modelRoles.advisor`. The `task.agentAdvisor` settings record (agent name → `"on"` / `"off"` / pattern, configured per agent from the `/agents` hub via its advisor strip) overrides the frontmatter. Resolution happens in `runSubprocess` (`src/task/executor.ts`); subagents default to no advisor, and the effective opt-in is persisted in `session_init` so cold revival restores it.
 
+## Governed native roots
+
+`omp --agent <name>` starts a fresh root from a native exact-scope agent definition. The root and each reachable role must declare non-empty exact tools and explicit model effort; wildcard and undefined spawn targets are refused. Competing model, effort, session, profile and config CLI inputs are refused rather than overriding the role.
+
+The admitted role definitions and MCP origins are pinned for the run. The root's public model, effort, tier and session-transition controls are locked, and governed settings writes are refused. Exact scope is a tool-registry boundary, not a sandbox for code run through an allowed shell or evaluator.
+
 ## Role-backed custom agents
 
 OMP discovers user agents from `~/.omp/agent/agents/*.md` and project agents from `.omp/agents/*.md`.

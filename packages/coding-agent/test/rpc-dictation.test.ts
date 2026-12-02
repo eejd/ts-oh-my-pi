@@ -275,7 +275,7 @@ type Frame = Record<string, unknown>;
 const LIVE_AGENT = path.join(import.meta.dir, "fixtures", "live-rpc-agent.ts");
 
 /** Spawns the live RPC agent fixture; `await using` kills it and removes its directory. */
-async function rpcHarness(options: { slow?: boolean; fail?: boolean; failDispose?: boolean; disabled?: boolean } = {}) {
+async function rpcHarness(options: { slow?: boolean; fail?: boolean; failDispose?: boolean; disabled?: boolean; locked?: boolean } = {}) {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-rpc-dictation-"));
 	const child = Bun.spawn([process.execPath, LIVE_AGENT], {
 		cwd: dir,
@@ -287,6 +287,7 @@ async function rpcHarness(options: { slow?: boolean; fail?: boolean; failDispose
 			RPC_FAIL_DICTATION: options.fail ? "1" : "",
 			RPC_FAIL_DICTATION_DISPOSE: options.failDispose ? "1" : "",
 			RPC_DISABLE_DICTATION: options.disabled ? "1" : "",
+			RPC_LOCK_SESSION: options.locked ? "1" : "",
 		},
 		stdin: "pipe",
 		stdout: "pipe",
@@ -356,6 +357,67 @@ const STOP = { type: "dictation_stop" };
 const BLOCKED = "Session is changing or shutting down";
 
 describe("dictation over RPC", () => {
+	test("locked session transitions refuse before stopping active dictation", async () => {
+		await using h = await rpcHarness({ locked: true });
+		const before = await h.sessionId();
+		expect(await h.command("start", start("locked"))).toMatchObject(ok());
+		for (const type of ["new_session", "switch_session", "branch", "fork", "open_session"]) {
+			const reply = await h.command(type, { type, sessionPath: "/nonexistent", entryId: "missing" });
+			expect(reply).toMatchObject(failed("A governed native root's session state is locked."));
+			expect(h.ends("locked")).toEqual([]);
+			expect(await h.sessionId()).toBe(before);
+		}
+		expect(await h.command("stop", STOP)).toMatchObject(ok({ text: "hello world" }));
+	}, 60_000);
+	test("locked RPC refuses goal, handoff and host authority changes", async () => {
+		await using h = await rpcHarness({ locked: true });
+		await using ordinary = await rpcHarness();
+		for (const [id, command, error] of [
+			["goal", { type: "goal", action: "start", goal: "work" }, "Goal mode is unavailable in a governed native root."],
+			["handoff", { type: "handoff" }, "Handoff is unavailable in a governed native root."],
+			["host", { type: "set_host_tools", tools: [] }, "Host tools cannot replace a governed native root's tool scope."],
+			["schemes", { type: "set_host_uri_schemes", schemes: [] }, "Host URI schemes cannot change in a governed native root."],
+		] as const) {
+			expect(await h.command(id, command)).toMatchObject(failed(error));
+		}
+		expect(await ordinary.command("host-control", { type: "set_host_tools", tools: [] })).toMatchObject(ok());
+		expect(await ordinary.command("schemes-control", { type: "set_host_uri_schemes", schemes: [] })).toMatchObject(ok());
+	}, 60_000);
+	test("exact locked RPC without bash refuses it while ordinary RPC runs bash", async () => {
+		await using locked = await rpcHarness({ locked: true });
+		await using ordinary = await rpcHarness();
+		expect(await locked.command("bash-locked", { type: "bash", command: "printf governed-bash-control" }))
+			.toMatchObject(failed("Bash is not declared in the governed native root's tool scope."));
+		const result = await ordinary.command("bash-ordinary", { type: "bash", command: "printf governed-bash-control" });
+		expect(result).toMatchObject(ok());
+		expect(JSON.stringify(result.data)).toContain("governed-bash-control");
+	}, 60_000);
+	test("RPC model, effort and settings locks have changing ordinary controls", async () => {
+		await using ordinary = await rpcHarness();
+		await using locked = await rpcHarness({ locked: true });
+		const initial = (await locked.command("initial", { type: "get_state" })).data as Frame;
+		expect(await ordinary.command("effort", { type: "set_thinking_level", level: "high" })).toMatchObject(ok());
+		expect(((await ordinary.command("state", { type: "get_state" })).data as Frame).thinkingLevel).toBe("high");
+		expect(await ordinary.command("compact", { type: "set_auto_compaction", enabled: true })).toMatchObject(ok());
+		expect(((await ordinary.command("state2", { type: "get_state" })).data as Frame).autoCompactionEnabled).toBe(true);
+		for (const [id, command] of [
+			["model", { type: "set_model", provider: "anthropic", modelId: "claude-sonnet-4-5" }],
+			["cycle", { type: "cycle_model" }],
+			["effort", { type: "set_thinking_level", level: "high" }],
+			["cycle-effort", { type: "cycle_thinking_level" }],
+			["compact", { type: "set_auto_compaction", enabled: true }],
+			["retry", { type: "set_auto_retry", enabled: false }],
+		] as const) {
+			expect(await locked.command(id, command)).toMatchObject(failed());
+		}
+		const after = (await locked.command("after", { type: "get_state" })).data as Frame;
+		expect(after.model).toEqual(initial.model);
+		expect(after.thinkingLevel).toBe(initial.thinkingLevel);
+		expect(after.autoCompactionEnabled).toBe(initial.autoCompactionEnabled);
+		expect(after.sessionId).toBe(initial.sessionId);
+	}, 60_000);
+
+
 	test("disabled native speech input rejects dictation without starting a capture", async () => {
 		await using h = await rpcHarness({ disabled: true });
 		expect(await h.command("start", start("disabled"))).toMatchObject({ ...failed(), command: "dictation_start" });

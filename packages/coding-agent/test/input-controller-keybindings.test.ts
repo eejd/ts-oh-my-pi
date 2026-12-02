@@ -125,6 +125,24 @@ describe("InputController keybinding setup", () => {
 		expect(fn.resetDisplayAfterAppearanceRefresh).toHaveBeenCalledTimes(1);
 	});
 
+	it("refuses governed model and thinking cycle keybindings before touching the viewed session", () => {
+		const cycleThinkingLevel = vi.fn();
+		const cycleRoleModels = vi.fn();
+		const t = wired({
+			keys: { ...KEYS, "app.model.cycleForward": "ctrl+p", "app.thinking.cycle": "shift+tab" },
+			session: { sessionStateLocked: true },
+			ctx: {
+				viewSession: { cycleThinkingLevel, cycleRoleModels },
+				focusAsk: () => false,
+			},
+		});
+		t.press("ctrl+p");
+		t.press("shift+tab");
+		expect(t.fn.showStatus).toHaveBeenCalledTimes(2);
+		expect(cycleRoleModels).not.toHaveBeenCalled();
+		expect(cycleThinkingLevel).not.toHaveBeenCalled();
+	});
+
 	it("enters Python mode once whitespace follows a typed sigil, but not for pasted shell prompts", () => {
 		const { ctx, editor } = wired();
 		for (const draft of ["$", "$H", "$$", "$$a", "$ cd ~/project && sudo ./build.sh 2>&1 | tail -4"]) {

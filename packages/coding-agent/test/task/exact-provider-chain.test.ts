@@ -16,10 +16,12 @@ import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manage
 import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
 import { runSubprocess } from "@oh-my-pi/pi-coding-agent/task/executor";
 import type { AgentDefinition } from "@oh-my-pi/pi-coding-agent/task/types";
+import { pinExactRoleMcpOrigins } from "@oh-my-pi/pi-coding-agent/tools/exact-mcp-manager";
+import { resolveExactMcpOrigins } from "@oh-my-pi/pi-coding-agent/tools/exact-tool-scope";
 import { __resetDirsFromEnvForTests, removeWithRetries, setAgentDir } from "@oh-my-pi/pi-utils";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 
-it("runs a depth-two exact task chain through a local MCP manager", async () => {
+it.each([false, true])("runs a depth-two exact task chain through local MCP (governed: %s)", async governed => {
 	const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "omp-exact-chain-"));
 	const sentinel = path.join(root, "sentinel");
 	const mutation = path.join(root, "mutation");
@@ -60,7 +62,15 @@ it("runs a depth-two exact task chain through a local MCP manager", async () => 
 		const integrator = role("integrator", ["task", "yield"], ["worker"]);
 		const worker = role("worker", ["read", "mcp__fixture_inspect", "yield"]);
 		const settings = Settings.isolated({ "task.maxRecursionDepth": 3, "task.agentIdleTtlMs": 0, "async.enabled": false, "compaction.enabled": false, "retry.enabled": false, "todo.enabled": false, "advisor.enabled": false, modelRoles: { default: "mock/mock-model" } });
+		if (governed) {
+			pinExactRoleMcpOrigins(manager, new Map([
+				["manager", {}], ["integrator", {}],
+				["worker", resolveExactMcpOrigins(worker.tools!, manager.getTools())],
+			]));
+			settings.freezeGoverned(settings.snapshotGoverned());
+		}
 		const result = await runSubprocess({ cwd: root, artifactsDir: path.join(root, "artifacts"), agent: role("manager", ["task", "yield"], ["integrator"]), inheritedSessionAgents: [integrator, worker], task: "manager-marker", index: 0, id: "Manager", modelOverride: "mock/mock-model", authStorage: auth, modelRegistry: registry, settings, mcpManager: manager, enableLsp: false, enableIrc: false });
+		if (result.exitCode !== 0) throw new Error(`chain failed: ${result.stderr} ${result.output}`);
 		expect(result.exitCode).toBe(0);
 		expect(counts.get("manager")).toBeGreaterThan(0);
 		expect(counts.get("integrator")).toBeGreaterThan(0);

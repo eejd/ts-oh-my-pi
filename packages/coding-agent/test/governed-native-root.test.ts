@@ -1,0 +1,288 @@
+import { describe, expect, it } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { parseArgs } from "@oh-my-pi/pi-coding-agent/cli/args";
+import { Settings, SettingsFrozenError } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
+import { cfgEnabledModels, cfgModelRoles } from "@oh-my-pi/pi-coding-agent/config/model-settings";
+import { applyNativeRootAgent, rejectNativeRootOverrides } from "@oh-my-pi/pi-coding-agent/main";
+import { createAgentSession, discoverAuthStorage } from "@oh-my-pi/pi-coding-agent/sdk";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { discoverAgents, pinGovernedAgents } from "@oh-my-pi/pi-coding-agent/task/discovery";
+import { cfgTaskMaxConcurrency } from "@oh-my-pi/pi-coding-agent/task/settings";
+import { executeBuiltinSlashCommand } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
+import { executeAcpBuiltinSlashCommand } from "@oh-my-pi/pi-coding-agent/slash-commands/acp-builtins";
+import { SelectorController } from "@oh-my-pi/pi-coding-agent/modes/controllers/selector-controller";
+
+describe("governed native roots", () => {
+	it("rejects competing CLI authority while an ordinary launch keeps it", () => {
+		for (const option of [
+			["--model", "x"], ["--provider", "x"], ["--models", "x"], ["--smol", "x"], ["--slow", "x"],
+			["--plan", "x"], ["--prewalk"], ["--no-prewalk"], ["--prewalk-into", "x"], ["--plan-yolo"],
+			["--plan-yolo-into", "x"], ["--advisor"], ["--thinking", "high"], ["--service-tier", "priority"],
+			["--preset", "x"], ["--approval-mode", "yolo"], ["--auto-approve"], ["--yolo"],
+			["--provider-session-id", "x"], ["--prompt-cache-key", "x"], ["--config", "x"], ["--api-key", "x"],
+			["--system-prompt", "x"], ["--system-prompt-template", "x"], ["--append-system-prompt", "x"],
+			["--tools", "read"], ["--no-tools"], ["--continue"], ["--resume"], ["--restore"], ["--session"],
+			["--fork", "x"], ["--from-claude"], ["--from-codex"], ["--session-dir", "x"], ["--goal", "x"],
+		]) {
+			expect(() => rejectNativeRootOverrides(parseArgs(["--agent", "manager", ...option]))).toThrow();
+		}
+		expect(() => rejectNativeRootOverrides(parseArgs(["--model", "x"]))).not.toThrow();
+		expect(() => rejectNativeRootOverrides(parseArgs(["--agent", "manager", "--no-session"]))).not.toThrow();
+		expect(() => rejectNativeRootOverrides(parseArgs(["--agent", ""]))).toThrow();
+	});
+
+	it("refuses session, model and new mode commands before dispatch", async () => {
+		const errors: string[] = [];
+		const ctx = { session: { sessionStateLocked: true }, showError: (message: string) => errors.push(message) };
+		const commands = [
+			"/new", "/delete", "/handoff", "/resume", "/branch", "/fork", "/tree", "/move",
+			"/restart", "/join", "/tan", "/wt", "/worktree", "/session delete",
+			"/model", "/switch", "/plan", "/prewalk", "/modelpreset", "/effort", "/plan-review",
+			"/vibe", "/goal", "/guided-goal", "/loop", "/agents", "/advisor", "/fast", "/ultrafast",
+			"/setup", "/slow", "/security", "/reload-plugins", "/marketplace", "/plugins", "/mcp",
+			"/extensions",
+		];
+		for (const command of commands) {
+			expect(await executeBuiltinSlashCommand(command, { ctx: ctx as never, draftDetached: true })).toBe(true);
+		}
+		expect(errors).toHaveLength(commands.length);
+	});
+
+	it("blocks text-mode plugin reload before dispatch while an ordinary session reloads", async () => {
+		let reloads = 0;
+		const messages: string[] = [];
+		const runtime = {
+			session: { sessionStateLocked: true },
+			output: (message: string) => messages.push(message),
+			reloadPlugins: async () => { reloads++; },
+		};
+		expect(await executeAcpBuiltinSlashCommand("/reload-plugins", runtime as never)).toEqual({ consumed: true, failed: true });
+		expect(reloads).toBe(0);
+		expect(messages[0]).toContain("unavailable in a governed native root");
+		runtime.session.sessionStateLocked = false;
+		expect(await executeAcpBuiltinSlashCommand("/reload-plugins", runtime as never)).toEqual({ consumed: true });
+		expect(reloads).toBe(1);
+	});
+
+	it("TUI setting controller leaves governed effort alone while ordinary effort changes", () => {
+		let ordinaryEffort = "low";
+		let lockedEffort = "low";
+		const makeController = (locked: boolean) => new SelectorController({
+			session: {
+				sessionStateLocked: locked,
+				configuredThinkingLevel: () => locked ? lockedEffort : ordinaryEffort,
+				setThinkingLevel: (level: string) => { if (locked) lockedEffort = level; else ordinaryEffort = level; },
+			},
+		} as never);
+		makeController(false).handleSettingChange("defaultThinkingLevel", "high");
+		makeController(true).handleSettingChange("defaultThinkingLevel", "high");
+		expect(ordinaryEffort).toBe("high");
+		expect(lockedEffort).toBe("low");
+	});
+
+	it("freezes settings, while an ordinary session really changes them", () => {
+		const ordinary = Settings.isolated();
+		cfgTaskMaxConcurrency.set(ordinary, 3);
+		expect(cfgTaskMaxConcurrency.get(ordinary)).toBe(3);
+		ordinary.overrideModelRolesWhole({ default: "openai/gpt-4o-mini" });
+		expect(ordinary.getModelRole("default")).toBe("openai/gpt-4o-mini");
+		const governed = Settings.isolated();
+		const snapshot = governed.snapshotGoverned();
+		governed.freezeGoverned(snapshot);
+		expect(() => cfgTaskMaxConcurrency.set(governed, 3)).toThrow(SettingsFrozenError);
+		expect(() => governed.overrideModelRolesWhole({ default: "openai/gpt-4o-mini" })).toThrow(SettingsFrozenError);
+		expect(cfgTaskMaxConcurrency.get(governed)).toBe(32);
+	});
+
+	it("refuses a frozen settings mirror clone before forwarding it", async () => {
+		const source = Settings.isolated();
+		let clones = 0;
+		const mirrorSource = {
+			write: () => source.mirrorState(),
+			refresh: async () => source.mirrorState(),
+			cloneForCwd: async () => { clones++; return Settings.isolated(); },
+		};
+		const ordinary = Settings.mirror(mirrorSource, source.mirrorState());
+		await ordinary.cloneForCwd("/tmp");
+		expect(clones).toBe(1);
+		const governed = Settings.mirror(mirrorSource, source.mirrorState());
+		governed.freezeGoverned(governed.snapshotGoverned());
+		await expect(governed.cloneForCwd("/tmp")).rejects.toBeInstanceOf(SettingsFrozenError);
+		expect(clones).toBe(1);
+	});
+
+	it("refuses frozen mirror writes before forwarding and keeps ordinary writes working", () => {
+		const source = Settings.isolated();
+		let writes = 0;
+		const mirrorSource = {
+			write: () => { writes++; return source.mirrorState(); },
+			refresh: async () => source.mirrorState(),
+			cloneForCwd: async () => Settings.isolated(),
+		};
+		const ordinary = Settings.mirror(mirrorSource, source.mirrorState());
+		cfgTaskMaxConcurrency.set(ordinary, 3);
+		expect(writes).toBe(1);
+		const governed = Settings.mirror(mirrorSource, source.mirrorState());
+		governed.freezeGoverned(governed.snapshotGoverned());
+		for (const attempt of [
+			() => cfgTaskMaxConcurrency.set(governed, 3),
+			() => governed.unsetGlobalValue(cfgTaskMaxConcurrency),
+			() => governed.clearOverrideValue(cfgTaskMaxConcurrency),
+			() => governed.pinDefaultValue(cfgTaskMaxConcurrency),
+			() => governed.writeMember(cfgEnabledModels, "openai/gpt-4o", { member: true }),
+			() => governed.writeEntry(cfgModelRoles, "default", "openai/gpt-4o"),
+			() => governed.setModelRole("default", "openai/gpt-4o"),
+			() => governed.setProjectModelRole("default", "openai/gpt-4o"),
+			() => governed.clearProjectModelRole("default"),
+			() => governed.overrideModelRoles({ default: "openai/gpt-4o" }),
+			() => governed.overrideModelRolesWhole({ default: "openai/gpt-4o" }),
+		]) expect(attempt).toThrow(SettingsFrozenError);
+		expect(writes).toBe(1);
+	});
+
+	it("ignores disk settings drift while an ordinary settings instance reloads it", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-native-settings-"));
+		const agentDir = path.join(dir, "agent");
+		fs.mkdirSync(agentDir);
+		const config = path.join(agentDir, "config.yml");
+		fs.writeFileSync(config, "modelRoles:\n  default: openai/gpt-4o-mini\ntask:\n  maxConcurrency: 2\n");
+		try {
+			const ordinary = await Settings.loadIsolated({ cwd: dir, agentDir });
+			const governed = await Settings.loadIsolated({ cwd: dir, agentDir });
+			governed.freezeGoverned(governed.snapshotGoverned());
+			fs.writeFileSync(config, "modelRoles:\n  default: openai/gpt-5.2\ntask:\n  maxConcurrency: 5\n");
+			await ordinary.reloadFromDisk();
+			await governed.reloadFromDisk();
+			expect(ordinary.getModelRole("default")).toBe("openai/gpt-5.2");
+			expect(cfgTaskMaxConcurrency.get(ordinary)).toBe(5);
+			expect(governed.getModelRole("default")).toBe("openai/gpt-4o-mini");
+			expect(cfgTaskMaxConcurrency.get(governed)).toBe(2);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("rejects role wildcard and missing children before session creation", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-native-root-"));
+		try {
+			const agents = path.join(dir, ".omp", "agents");
+			fs.mkdirSync(agents, { recursive: true });
+			const role = (spawns: string) => `---\nname: native-manager\ndescription: test\ntoolScope: exact\ntools: [read, task]\nspawns: ${spawns}\nmodel: openai/gpt-4o-mini:high\n---\nPrompt`;
+			const file = path.join(agents, "native-manager.md");
+			const options = { cwd: dir } as Parameters<typeof applyNativeRootAgent>[1];
+			const settings = Settings.isolated({
+				"prewalk.enabled": true,
+				"prewalk.into": "@smol",
+				modelRoles: { smol: "openai/gpt-4o-mini:low" },
+			});
+			fs.writeFileSync(file, role('"*"'));
+			await expect(applyNativeRootAgent(parseArgs(["--agent", "native-manager"]), options, settings)).rejects.toThrow(/wildcard/);
+			fs.writeFileSync(file, role("[missing-child]"));
+			await expect(applyNativeRootAgent(parseArgs(["--agent", "native-manager"]), options, settings)).rejects.toThrow(/not a discovered agent/);
+			fs.writeFileSync(file, role("[native-worker]"));
+			fs.writeFileSync(path.join(agents, "native-worker.md"),
+				"---\nname: native-worker\ndescription: test\ntoolScope: exact\ntools: [read]\nmodel: openai/gpt-4o-mini:high\n---\nworker");
+			// A generic startup resolution made before role admission must not survive.
+			options.prewalk = {} as NonNullable<typeof options.prewalk>;
+			options.deferredPrewalk = { target: "@smol", patterns: ["openai/stale:high"] };
+			const admitted = await applyNativeRootAgent(parseArgs(["--agent", "native-manager"]), options, settings);
+			expect(admitted?.agents.map(agent => agent.name).sort()).toEqual(["native-manager", "native-worker"]);
+			expect(options.lockSessionState).toBe(true);
+			expect(options.toolScope?.names).toContain("read");
+			expect(options.prewalk).toBeUndefined();
+			expect(options.deferredPrewalk).toEqual({ target: "@smol", patterns: ["openai/gpt-4o-mini:low"] });
+			settings.setModelRole("smol", "openai/changed:high");
+			expect(() => settings.freezeGoverned(admitted!.settingsSnapshot)).toThrow(/changed while the native root was launching/);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps pinned role definitions despite on-disk changes", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-pinned-role-"));
+		const agents = path.join(dir, ".omp", "agents");
+		fs.mkdirSync(agents, { recursive: true });
+		const file = path.join(agents, "native-worker.md");
+		fs.writeFileSync(file, "---\nname: native-worker\ndescription: test\ntoolScope: exact\ntools: [read]\n---\noriginal");
+		const original = (await discoverAgents(dir)).agents.find(agent => agent.name === "native-worker")!;
+		const unpin = pinGovernedAgents([original]);
+		try {
+			fs.writeFileSync(file, "---\nname: native-worker\ndescription: changed\ntools: [write]\n---\nchanged");
+			const pinned = (await discoverAgents(dir)).agents.find(agent => agent.name === "native-worker")!;
+			expect(pinned.toolScope).toBe("exact");
+			expect(pinned.tools).toEqual(["read"]);
+			expect(pinned.systemPrompt).toBe("original");
+		} finally {
+			unpin();
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("locks public session transitions and effort; ordinary session changes effort", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-native-session-"));
+		const model = getBundledModel("openai", "gpt-4o-mini");
+		const auth = await discoverAuthStorage(dir);
+		auth.keys.setRuntime("openai", "test-key");
+		const registry = new ModelRegistry(auth);
+		const otherModel = getBundledModel("openai", "gpt-5.2")!;
+		const base = {
+			cwd: dir, agentDir: dir, modelRegistry: registry, model, sessionManager: SessionManager.inMemory(),
+			settings: Settings.isolated(), disableExtensionDiscovery: true, skills: [], contextFiles: [],
+			promptTemplates: [], slashCommands: [], enableLsp: false, rules: [],
+			workspaceTree: { rootPath: dir, rendered: "", truncated: false, totalLines: 0, agentsMdFiles: [] },
+		};
+		const ordinary = (await createAgentSession(base)).session;
+		const locked = (await createAgentSession({ ...base, sessionManager: SessionManager.inMemory(), settings: Settings.isolated(), lockSessionState: true })).session;
+		try {
+			ordinary.setThinkingLevel("auto");
+			expect(ordinary.configuredThinkingLevel()).toBe("auto");
+			await ordinary.setModelTemporary(otherModel);
+			expect(ordinary.model?.id).toBe(otherModel.id);
+			ordinary.setServiceTierFamily("openai", "priority");
+			expect(ordinary.serviceTierByFamily).toMatchObject({ openai: "priority" });
+			ordinary.setScopedModels([{ model: otherModel }]);
+			expect(ordinary.scopedModels.map(entry => entry.model.id)).toEqual([otherModel.id]);
+			const ordinaryId = ordinary.sessionId;
+			await ordinary.newSession();
+			expect(ordinary.sessionId).not.toBe(ordinaryId);
+			const lockedId = locked.sessionId;
+			const lockedModel = locked.model;
+			const lockedEffort = locked.configuredThinkingLevel();
+			const lockedTier = locked.serviceTierByFamily;
+			expect(() => locked.setThinkingLevel("auto")).toThrow(/locked/);
+			expect(() => locked.cycleModel()).toThrow(/locked/);
+			expect(() => locked.setScopedModels([{ model: otherModel }])).toThrow(/locked/);
+			expect(locked.scopedModels).toHaveLength(0);
+			expect(() => locked.setFastMode(true)).toThrow(/locked/);
+			expect(() => locked.toggleFastMode()).toThrow(/locked/);
+			expect(() => locked.setUltrafastMode(true)).toThrow(/locked/);
+			expect(() => locked.setSlowMode(true)).toThrow(/locked/);
+			expect(() => locked.cycleThinkingLevel()).toThrow(/locked/);
+			expect(() => locked.cycleRoleModels(["default"])).toThrow(/locked/);
+			expect(() => locked.applyRoleModel({} as never)).toThrow(/locked/);
+			await expect(locked.newSession()).rejects.toThrow(/locked/);
+			expect(() => locked.setServiceTierFamily("openai", "priority")).toThrow(/locked/);
+			await expect(locked.setModelTemporary(model!)).rejects.toThrow(/locked/);
+			await expect(locked.setModel(otherModel)).rejects.toThrow(/locked/);
+			await expect(locked.applyAgentModelChange({ effort: "auto" })).rejects.toThrow(/locked/);
+			await expect(locked.fork()).rejects.toThrow(/locked/);
+			await expect(locked.moveSession(dir)).rejects.toThrow(/locked/);
+			await expect(locked.switchSession("/nonexistent")).rejects.toThrow(/locked/);
+			await expect(locked.branch("missing")).rejects.toThrow(/locked/);
+			await expect(locked.navigateTree("missing")).rejects.toThrow(/locked/);
+			await expect(locked.branchFromBtw("question", {} as never, "missing", lockedId)).rejects.toThrow(/locked/);
+			expect(locked.sessionId).toBe(lockedId);
+			expect(locked.model).toBe(lockedModel);
+			expect(locked.configuredThinkingLevel()).toBe(lockedEffort);
+			expect(locked.serviceTierByFamily).toEqual(lockedTier);
+		} finally {
+			await ordinary.dispose();
+			await locked.dispose();
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});

@@ -400,6 +400,38 @@ describe("runSubprocess per-agent service-tier overrides", () => {
 		expect(childTiers(forwarded)).toEqual({ openai: "scale" });
 	});
 
+	it("does not substitute the parent when a governed child's credentials are missing", async () => {
+		const parentModel = sol();
+		const settings = Settings.isolated({ "tier.subagent": "priority" });
+		settings.freezeGoverned(settings.snapshotGoverned());
+		const { result, forwarded } = await spawnWith({
+			agent: scout(selectorOf(sonnet())),
+			parentActiveModelPattern: selectorOf(parentModel),
+			settings,
+			modelRegistry: fakeModelRegistry([sonnet(), parentModel], async model =>
+				model.provider === parentModel.provider ? "test-key" : undefined,
+			),
+		});
+		expect(result.exitCode).toBe(0);
+		expect(forwarded?.model?.provider).toBe(sonnet().provider);
+		expect(forwarded?.model?.id).toBe(sonnet().id);
+	});
+
+	it("disables retry and server-side model fallback only for governed child sessions", async () => {
+		for (const locked of [false, true]) {
+			const settings = Settings.isolated({ "retry.enabled": true });
+			if (locked) settings.freezeGoverned(settings.snapshotGoverned());
+			const { result, forwarded } = await spawnWith({
+				agent: scout(selectorOf(sonnet())),
+				settings,
+				modelRegistry: fakeModelRegistry(sonnet()),
+			});
+			expect(result.exitCode).toBe(0);
+			expect(forwarded?.disableModelFallback === true).toBe(locked);
+			expect(forwarded?.disableServerSideFallback === true).toBe(locked);
+		}
+	});
+
 	it("scopes a concrete override to the model the session resolves instead of broadcasting it", async () => {
 		const { forwarded } = await spawnWith({
 			agent: scout("extension/deferred-model"),
