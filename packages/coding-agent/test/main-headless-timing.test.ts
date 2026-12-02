@@ -7,7 +7,7 @@ import type { CreateAgentSessionResult } from "@oh-my-pi/pi-coding-agent/sdk";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { logger, postmortem, TempDir } from "@oh-my-pi/pi-utils";
+import { logger, postmortem, setProjectDir, TempDir } from "@oh-my-pi/pi-utils";
 
 import { createSessionDefaults } from "./helpers/session-defaults";
 import { headlessArgs } from "./helpers/Ucodingagen29";
@@ -78,7 +78,7 @@ describe("startup timing after a headless runner starts", () => {
 			})).rejects.toThrow("--agent is not supported in ACP mode");
 			expect(served).toBe(false);
 		} finally {
-			process.chdir(previousCwd);
+			setProjectDir(previousCwd);
 			authStorage.close();
 		}
 	}, 15_000);
