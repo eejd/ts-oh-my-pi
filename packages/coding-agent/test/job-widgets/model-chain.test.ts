@@ -72,6 +72,16 @@ function setup(backupReply: AssistantMessage) {
 describe("job widget model chain", () => {
 	afterEach(() => vi.restoreAllMocks());
 
+	it("suppresses widget helper inference only in governed sessions", async () => {
+		const { options, sent } = setup(completion('{"rules":[]}'));
+		const author = createModelJobWidgetAuthor(options);
+		expect(await author(request, signal)).toEqual({ rules: [] });
+		expect(sent).toEqual([primary.id, backup.id]);
+		options.settings.freezeGoverned(options.settings.snapshotGoverned());
+		expect(await author(request, signal)).toBeUndefined();
+		expect(sent).toEqual([primary.id, backup.id]);
+	});
+
 	it("writes the spec with the role's fallback when the primary errors, charging both attempts", async () => {
 		const { options, sent, costGate } = setup(completion('{"rules":[]}'));
 		const reported: Array<{ cost: number; stopReason: string; prompt: string }> = [];

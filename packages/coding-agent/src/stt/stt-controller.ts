@@ -231,6 +231,10 @@ export class STTController {
 	}
 
 	async #startWith(editor: SttTarget, options: SttCallbacks, signal: AbortSignal): Promise<void> {
+		if (this.#settings.governedFrozen) {
+			options.showWarning("Dictation is unavailable in a governed session.");
+			return;
+		}
 		const first = this.#resolveCandidate();
 		if (cfgOffline.get(this.#settings) && !first) {
 			options.showWarning("No dictation model matches the active session provider in offline mode.");

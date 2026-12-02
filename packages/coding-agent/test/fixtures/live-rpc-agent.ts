@@ -72,14 +72,18 @@ const agent = new Agent({
 	initialState: { model, systemPrompt: ["Test"], tools: [] },
 	streamFn: mock.stream,
 });
+const settings = Settings.isolated({
+	"compaction.enabled": false,
+	"stt.enabled": process.env.RPC_DISABLE_DICTATION !== "1",
+});
+if (process.env.RPC_LOCK_SESSION === "1") settings.freezeGoverned(settings.snapshotGoverned());
 const session = new AgentSession({
 	agent,
 	sessionManager,
-	settings: Settings.isolated({
-		"compaction.enabled": false,
-		"stt.enabled": process.env.RPC_DISABLE_DICTATION !== "1",
-	}),
+	settings,
 	modelRegistry,
+	lockSessionState: process.env.RPC_LOCK_SESSION === "1",
+	exactToolScope: process.env.RPC_LOCK_SESSION === "1",
 	extensionRunner,
 });
 

@@ -59,6 +59,7 @@ import { cfgNoJudge, cfgOffline } from "../config/auxiliary-model-policy";
 import type { ModelRegistry } from "../config/model-registry";
 import { cfgJudgmentAttemptTimeoutMs } from "../config/model-settings";
 import {
+	assertGovernedHelperModel,
 	formatModelStringWithRouting,
 	resolveModelRoleValue,
 	resolveRoleChain,
@@ -652,6 +653,12 @@ export class ChainJudge implements Judge {
 				timedOutBefore = true;
 				continue;
 			}
+			if (this.#deps.settings.governedFrozen) {
+				assertGovernedHelperModel(
+					this.#deps.settings, candidate.model, this.#deps.registry.getAll(),
+					this.#deps.leadModel ?? this.#deps.settings.getModelRole("judge"),
+				);
+			}
 			// Outside the candidate's failure handling: a refusal ends the judgment.
 			this.#deps.costGate?.admit();
 			const kind = kindOf(candidate);
@@ -776,6 +783,7 @@ export class ChainJudge implements Judge {
 		if (!selector) return cached;
 		if (this.#lead?.source === cached) return this.#lead;
 		const resolved = resolveModelRoleValue(selector, cached.pool, { settings });
+		if (!resolved.model) assertGovernedHelperModel(settings, undefined, this.#deps.registry.getAll(), selector);
 		if (!resolved.model && !this.#leadWarned) {
 			this.#leadWarned = true;
 			logger.warn("judgment lead model matched no judge candidate; using the judge role chain", {

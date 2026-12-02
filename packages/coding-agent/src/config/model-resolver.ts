@@ -202,6 +202,35 @@ export function formatModelStringWithRouting(model: Model<Api>): string {
 	return upstream ? `${selector}@${upstream}` : selector;
 }
 
+/** Whether a bare selector could resolve the same model id to more than one provider. */
+export function isAmbiguousModelSelection(
+	model: Pick<Model<Api>, "provider" | "id">,
+	models: readonly Pick<Model<Api>, "provider" | "id">[],
+	patterns: readonly string[],
+): boolean {
+	const qualified = patterns.some(pattern =>
+		pattern === `${model.provider}/${model.id}` || pattern.startsWith(`${model.provider}/${model.id}:`),
+	);
+	return !qualified && models.some(candidate => candidate.id === model.id && candidate.provider !== model.provider);
+}
+
+/** Refuse helper inference unless its concrete identity was admitted, without ambiguous bare-id selection. */
+export function assertGovernedHelperModel(
+	settings: Settings,
+	model: Model<Api> | undefined,
+	models: readonly Model<Api>[],
+	selector?: string,
+): void {
+	if (!settings.governedFrozen) return;
+	if (!model || !settings.hasGovernedModel(model)) {
+		throw new Error("Helper model is unavailable in a governed session: its identity was not admitted.");
+	}
+	const patterns = selector ? resolveConfiguredModelPatterns(selector, settings) : [];
+	if (isAmbiguousModelSelection(model, models, patterns)) {
+		throw new Error("Helper model is ambiguous in a governed session; use an admitted provider/model.");
+	}
+}
+
 /** Restore a canonical model identity without interpreting any part of its id as a thinking selector. */
 export function resolveExactModelIdentity(
 	identity: string,

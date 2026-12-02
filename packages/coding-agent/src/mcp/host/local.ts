@@ -189,6 +189,11 @@ export class LocalMcpHost implements McpHostAccess {
 		this.#store.close();
 	}
 
+	/** Wait for unleased units whose shutdown was started by attachment release. */
+	async drainReleased(): Promise<void> {
+		await Promise.all(this.#stopping);
+	}
+
 	/** Stop an unleased unit, once the work its last session left behind has wound down. */
 	#collect(key: string, unit: LocalUnit): void {
 		if (unit.leases > 0 || this.#units.get(key) !== unit) return;
@@ -223,6 +228,11 @@ export function localMcpHost(): LocalMcpHost {
 		cancelExitCleanup ??= postmortem.register("mcp-local-host", () => disposeLocalMcpHost());
 	}
 	return host;
+}
+
+/** Wait for already released local units without stopping units held by other sessions. */
+export async function drainReleasedLocalMcpUnits(): Promise<void> {
+	await host?.drainReleased();
 }
 
 /** Stop every unit of the in-process host and close its store; the next use starts a fresh one. */

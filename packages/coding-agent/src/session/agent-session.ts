@@ -1435,6 +1435,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#reloadOwnedMcpServers: (() => Promise<MCPLoadResult | undefined>) | undefined;
 	#projectScopeRefresher: (() => Promise<void>) | undefined;
 	#projectScopeRefresh: Promise<void> = Promise.resolve();
+	#lockSessionState = false;
+	#mcpRefreshGuard: ((tools: readonly CustomTool[]) => void) | undefined;
 
 	readonly #ttsr: TtsrCoordinator;
 	readonly #stats: SessionStatsTracker;
@@ -3053,6 +3055,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		});
 		this.#disconnectOwnedMcpManager = config.disconnectOwnedMcpManager;
 		this.#reloadOwnedMcpServers = config.reloadOwnedMcpServers;
+		this.#lockSessionState = config.lockSessionState === true;
+		this.#mcpRefreshGuard = config.mcpRefreshGuard;
 		const ttsrHost: TtsrCoordinatorHost = {
 			agent: this.agent,
 			sessionManager: this.sessionManager,
@@ -3445,6 +3449,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			runRecoveryCompactionWithRollback: (reason, message, options) =>
 				this.#recovery.runRecoveryCompactionWithRollback(reason, message, options),
 			parseRetryAfterMsFromError: errorMessage => this.#recovery.parseRetryAfterMsFromError(errorMessage),
+			// Internal flows (prewalk, plan-yolo hand-off) select models through the controller itself: the lock on
+			// the public setters only refuses what a user, extension or RPC client can reach.
 			setModelTemporary: async (model, thinkingLevel, options) => {
 				await this.#models.setModelTemporary(model, thinkingLevel, options, "automatic");
 			},
@@ -3695,10 +3701,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.agent.repetitionPenalty = sampling.repetitionPenalty;
 			this.agent.hideThinkingSummary = sampling.hideThinkingSummary;
 		});
-		cfgTierOpenai.listen(this, tier => this.setServiceTierFamily("openai", serviceTierSettingToTier(tier)));
-		cfgTierAnthropic.listen(this, tier => this.setServiceTierFamily("anthropic", serviceTierSettingToTier(tier)));
-		cfgTierGoogle.listen(this, tier => this.setServiceTierFamily("google", serviceTierSettingToTier(tier)));
-		cfgTierDevin.listen(this, tier => this.setServiceTierFamily("devin", serviceTierSettingToTier(tier)));
+		cfgTierOpenai.listen(this, tier => this.#models.setServiceTierFamily("openai", serviceTierSettingToTier(tier)));
+		cfgTierAnthropic.listen(this, tier => this.#models.setServiceTierFamily("anthropic", serviceTierSettingToTier(tier)));
+		cfgTierGoogle.listen(this, tier => this.#models.setServiceTierFamily("google", serviceTierSettingToTier(tier)));
+		cfgTierDevin.listen(this, tier => this.#models.setServiceTierFamily("devin", serviceTierSettingToTier(tier)));
 		cfgAdvisorRuntimeInputs.listen(this, (next, previous) => {
 			// A budget/tier edit rebuilds a running advisor (both are part of its
 			// runtime signature) without overriding a session-only `/advisor` toggle.
@@ -8566,6 +8572,14 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** Replaces connected MCP tools, enabling new names without changing existing selections. */
 	refreshMCPTools(mcpTools: CustomTool[]): Promise<void> {
+		// A governed root re-verifies every declared origin before any registry refresh.
+		if (this.#mcpRefreshGuard) {
+			try {
+				this.#mcpRefreshGuard(mcpTools);
+			} catch (error) {
+				return Promise.reject(error);
+			}
+		}
 		return this.#tools.refreshMCPTools(mcpTools);
 	}
 
@@ -8980,6 +8994,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** Replace the Ctrl+P/`/models` cycle scope (post-discovery rebuild; see {@link ModelControls.setScopedModels}). */
 	setScopedModels(scopedModels: Array<{ model: Model; thinkingLevel?: ThinkingLevel }>): void {
+		this.#assertModelStateUnlocked("change the scoped models");
 		this.#models.setScopedModels(scopedModels);
 	}
 
@@ -9084,6 +9099,37 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (!historyChanged) return;
 		this.#advisors.resetAllRuntimes(reason);
 		this.#closeCodexProviderSessionsForHistoryRewrite();
+	}
+
+	/**
+	 * A governed native root runs from its role alone (model, effort, tools, prompt). Anything that
+	 * replaces or rewinds the session would restore another session's model/thinking/state, or
+	 * rotate the session identity the attended gate is bound to, so it is refused outright.
+	 */
+	get sessionStateLocked(): boolean {
+		return this.#lockSessionState;
+	}
+
+	#assertModelStateUnlocked(action: string): void {
+		if (this.#lockSessionState || this.settings.governedFrozen) {
+			throw new Error(
+				`Cannot ${action}: a governed native root's model and thinking come from its role alone and are locked.`,
+			);
+		}
+	}
+
+	#assertGovernedLaunchState(action: string): void {
+		if (this.#lockSessionState || this.settings.governedFrozen) {
+			throw new Error(`Cannot ${action}: a governed native root runs from its launch-time settings and is locked.`);
+		}
+	}
+
+	#assertSessionStateUnlocked(action: string): void {
+		if (this.#lockSessionState) {
+			throw new Error(
+				`Cannot ${action}: a governed native root runs from its role alone and its session state is locked.`,
+			);
+		}
 	}
 
 	#assertVibeSessionTransitionAllowed(action: string): void {
@@ -13410,6 +13456,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * @returns true if completed, false if cancelled by hook
 	 */
 	async newSession(options?: NewSessionOptions): Promise<boolean> {
+		this.#assertSessionStateUnlocked("start a new session");
 		const queued = this.#enterSessionTransition(() => this.newSession(options));
 		if (queued) return queued;
 		using _transition = this.#beginSessionTransition();
@@ -13575,6 +13622,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * @returns true if completed, false if cancelled by hook or not persisting
 	 */
 	async fork(entryId?: string, options?: { requireIdle?: boolean }): Promise<boolean> {
+		this.#assertSessionStateUnlocked("fork the session");
 		const queued = this.#enterSessionTransition(() => this.fork(entryId, options));
 		if (queued) return queued;
 		using _transition = this.#beginSessionTransition();
@@ -13718,6 +13766,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** Move the active session and artifacts after enforcing mode transition invariants. */
 	async moveSession(newCwd: string, targetSessionDir?: string): Promise<void> {
+		this.#assertSessionStateUnlocked("move the session");
 		this.#assertVibeSessionTransitionAllowed("move the session");
 		await this.sessionManager.moveTo(newCwd, targetSessionDir);
 	}
@@ -13744,6 +13793,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			persist?: boolean;
 		},
 	): Promise<{ switched: boolean }> {
+		this.#assertModelStateUnlocked("set the model");
 		return this.#models.setModel(model, role, options);
 	}
 
@@ -13753,11 +13803,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		thinkingLevel?: ConfiguredThinkingLevel,
 		options?: { ephemeral?: boolean },
 	): Promise<void> {
+		this.#assertModelStateUnlocked("set the model");
 		await this.#models.setModelTemporary(model, thinkingLevel, options);
 	}
 
 	/** Apply an agent URL change using the same session-only controls as the model and effort pickers. */
 	async applyAgentModelChange(change: AgentModelChange): Promise<AgentModelSelectionState> {
+		this.#assertModelStateUnlocked("change the agent model");
 		if (this.#isDisposed) throw new Error("Agent session is closed.");
 		if ("effort" in change) {
 			if (!this.model) throw new Error("Agent session has no active model.");
@@ -13773,6 +13825,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** Cycles the scoped model set, or all available models when no scope exists. */
 	cycleModel(direction: "forward" | "backward" = "forward"): Promise<ModelCycleResult | undefined> {
+		this.#assertModelStateUnlocked("cycle the model");
 		return this.#models.cycleModel(direction);
 	}
 
@@ -13783,6 +13836,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** Applies a resolved role model without changing global settings. */
 	applyRoleModel(entry: ResolvedRoleModel): Promise<void> {
+		this.#assertModelStateUnlocked("apply a role model");
 		return this.#models.applyRoleModel(entry);
 	}
 
@@ -13791,6 +13845,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		roleOrder: readonly string[],
 		direction: "forward" | "backward" = "forward",
 	): Promise<RoleModelCycleResult | undefined> {
+		this.#assertModelStateUnlocked("cycle the role models");
 		return this.#models.cycleRoleModels(roleOrder, direction);
 	}
 
@@ -13801,12 +13856,14 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** Selects the session thinking level and optionally persists it as the default. */
 	setThinkingLevel(level: ConfiguredThinkingLevel | undefined, persist: boolean = false): void {
+		this.#assertModelStateUnlocked("set the thinking level");
 		this.#prewalk.releaseHandoff();
 		this.#models.setThinkingLevel(level, persist);
 	}
 
 	/** Advances through the thinking selectors supported by the active model. */
 	cycleThinkingLevel(): ConfiguredThinkingLevel | undefined {
+		this.#assertModelStateUnlocked("cycle the thinking level");
 		// Ownership transfers only when a level is selected; the level is applied synchronously, before any
 		// in-flight prewalk switch can resume and read the epoch.
 		const level = this.#models.cycleThinkingLevel();
@@ -13903,16 +13960,19 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** Sets or clears one model family's live service tier. */
 	setServiceTierFamily(family: ServiceTierFamily, tier: ServiceTier | undefined): void {
+		this.#assertGovernedLaunchState("set the service tier");
 		this.#models.setServiceTierFamily(family, tier);
 	}
 
 	/** Enables or disables priority service for the active model family. */
 	setFastMode(enabled: boolean): boolean {
+		this.#assertGovernedLaunchState("change fast mode");
 		return this.#models.setFastMode(enabled);
 	}
 
 	/** Toggles priority service for the active model family. */
 	toggleFastMode(): boolean {
+		this.#assertGovernedLaunchState("change fast mode");
 		return this.#models.toggleFastMode();
 	}
 
@@ -13948,7 +14008,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					"priority",
 				);
 			} else {
-				this.setServiceTierFamily("anthropic", undefined);
+				this.#models.setServiceTierFamily("anthropic", undefined);
 				this.emitNotice(
 					"warning",
 					"Priority/fast mode rejected for this model; retried without it. Fast mode is now off.",
@@ -13976,6 +14036,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** Enables or disables the OpenAI `ultrafast` tier; `false` when the active model does not offer it. */
 	setUltrafastMode(enabled: boolean): boolean {
+		this.#assertGovernedLaunchState("change ultrafast mode");
 		return this.#models.setUltrafastMode(enabled);
 	}
 
@@ -14027,6 +14088,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * has no slow mode.
 	 */
 	setSlowMode(enabled: boolean): boolean {
+		this.#assertGovernedLaunchState("change slow mode");
 		const target = this.#slowModeTarget();
 		if (!target) return false;
 		if (target.kind === "flex") {
@@ -15260,6 +15322,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			onModelFallback?: (warning: string) => void;
 		},
 	): Promise<boolean> {
+		this.#assertSessionStateUnlocked("switch to another session");
 		const queued = this.#enterSessionTransition(() => this.switchSession(sessionPath, options));
 		if (queued) return queued;
 		const explicitModel = options?.model;
@@ -15717,6 +15780,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		selectedImages: ImageContent[];
 		cancelled: boolean;
 	}> {
+		this.#assertSessionStateUnlocked("branch the session");
 		const queued = this.#enterSessionTransition(() => this.branch(entryId, options));
 		if (queued) return queued;
 		using _transition = this.#beginSessionTransition();
@@ -15880,6 +15944,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		sessionId: string,
 		images?: ImageContent[],
 	): Promise<{ cancelled: boolean; sessionFile: string | undefined }> {
+		this.#assertSessionStateUnlocked("branch the session");
 		const queued = this.#enterSessionTransition(() =>
 			this.branchFromBtw(question, assistantMessage, leafId, sessionId, images),
 		);
@@ -16047,6 +16112,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			requireIdle?: boolean;
 		} = {},
 	): Promise<NavigateTreeResult> {
+		this.#assertSessionStateUnlocked("navigate the session tree");
 		const queued = this.#enterSessionTransition(() => this.navigateTree(targetId, options));
 		if (queued) return queued;
 		using _transition = this.#beginSessionTransition();

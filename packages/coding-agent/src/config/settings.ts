@@ -12,6 +12,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { roleDefaultModels } from "@oh-my-pi/pi-catalog/compat/behavior";
@@ -34,6 +35,7 @@ import {
 import { pollFile } from "@oh-my-pi/pi-natives/file-poll";
 import { withFileLock } from "@oh-my-pi/pi-utils/file-lock";
 import { JSONC, YAML } from "bun";
+import type { ConfiguredThinkingLevel } from "../utils/render-utils";
 import { configOverlayPaths, readConfigOverlay } from "./config-overlays";
 import { invalidate as invalidateCapabilityFsCache } from "../capability/fs";
 import { type Settings as SettingsCapabilityItem, settingsCapability } from "../capability/settings";
@@ -783,6 +785,92 @@ async function assertSymlinkWalkDirectory(acc: string, filePath: string): Promis
 // ═══════════════════════════════════════════════════════════════════════════
 // Settings Class
 // ═══════════════════════════════════════════════════════════════════════════
+// Child overlays need these controls locked too; other frozen roots have intentional spawn-time overrides.
+const GOVERNED_CHILD_FROZEN_PREFIXES = [
+	"computer", "extendedContext", "providers.autoThinkingMaxEffort", "memory", "memories", "hindsight", "mnemopi",
+	"edit.autoRepair.enabled",
+] as const;
+
+
+/**
+ * Settings subtrees (id prefixes) a governed native root freezes at launch: the role map and every
+ * control the admitted run depends on. Reloads, UI/RPC/extension writes and `cfg://` writes can no
+ * longer change them for the root, and children resolve from the launch-time values.
+ */
+export const GOVERNED_FROZEN_PREFIXES: readonly string[] = [
+	"modelRoles",
+	"tier",
+	"compaction",
+	"providers.anthropic.slowMode",
+	"providers.fireworksTier",
+	"defaultThinkingLevel",
+	"enabledModels",
+	"task",
+	"isolation",
+	"worktree",
+	"async",
+	"prewalk",
+	"advisor",
+	"retry",
+	"ask",
+	"autolearn",
+	"tools.approvalMode",
+	"tools.approval",
+	"bash.autoBackground",
+	"skills",
+	// Extension sources: a reload that enables a new source would import extension code into the
+	// live root (and its children) after admission; `systemPromptTemplates` swaps the base prompt
+	// per model and `find.verifyModel` selects a model outside the roles.
+	"extensions",
+	"disabledExtensions",
+	"systemPromptTemplates",
+	"find.verifyModel",
+	...GOVERNED_CHILD_FROZEN_PREFIXES,
+	"edit.magic.model",
+	"sharpshooter.model",
+	"spotlight.model",
+	"temperature",
+	"topP",
+	"topK",
+	"minP",
+	"presencePenalty",
+	"repetitionPenalty",
+];
+
+/** Launch-time governed values captured by {@link Settings.snapshotGoverned}. */
+export interface GovernedSnapshot {
+	ownRoles: string[];
+	values: Array<{ segments: string[]; value: unknown }>;
+}
+
+export interface GovernedModelIdentity {
+	readonly provider: string;
+	readonly id: string;
+	readonly thinkingLevel?: ConfiguredThinkingLevel;
+}
+
+/** Thrown when a frozen setting is written on a governed native root's settings. */
+export class SettingsFrozenError extends Error {
+	constructor(settingId: string, message?: string) {
+		super(message ?? `Setting ${settingId} is frozen: a governed native root runs from its launch-time settings.`);
+		this.name = "SettingsFrozenError";
+	}
+}
+
+/** Sets `value` (undefined removes) at `segments` of `root`, copying every container on the way so shared layer objects stay untouched. */
+function pinPath(root: RawSettings, segments: readonly string[], value: unknown): void {
+	let node: RawSettings = root;
+	for (let i = 0; i < segments.length - 1; i++) {
+		const key = segments[i] as string;
+		const next = node[key];
+		const copy: RawSettings = isRecord(next) ? { ...next } : {};
+		node[key] = copy;
+		node = copy;
+	}
+	const leaf = segments[segments.length - 1] as string;
+	if (value === undefined) delete node[leaf];
+	else node[leaf] = structuredClone(value);
+}
 
 export class Settings {
 	#configPath: string | null;
@@ -832,6 +920,7 @@ export class Settings {
 	#childForwarders = new Set<SettingChangeListener>();
 	/** Instance this overlay reads through to ({@link overlay}); overlays never persist or write back. */
 	#parent: Settings | undefined;
+	#governedModels?: ReadonlyMap<string, GovernedModelIdentity>;
 	/** A subagent-derived view inherits its parent's grant authority; host-created overlays do not. */
 	#derived = false;
 	/** Parent {@link revision} `#merged` was last built from; any other parent revision re-merges. */
@@ -886,6 +975,7 @@ export class Settings {
 	#configPolls = new Map<string, () => void>();
 	/** Debounce timer for poll-triggered reloads. */
 	#watchReloadTimer?: NodeJS.Timeout;
+	#frozen: ReadonlyArray<{ segments: readonly string[]; value: unknown }> | undefined;
 
 	/** Whether to persist changes */
 	#persist: boolean;
@@ -1235,6 +1325,113 @@ export class Settings {
 	// ─────────────────────────────────────────────────────────────────────────
 
 	/**
+	 * Freeze the governed subtrees ({@link GOVERNED_FROZEN_PREFIXES}) at their current effective values:
+	 * every later merge (disk reloads, file watching, config overlays, runtime overrides) re-pins them, and
+	 * every write to one throws {@link SettingsFrozenError} before anything is persisted. Overlay children
+	 * keep their own writable layers and read the frozen values through this instance. Idempotent.
+	 */
+	freezeGoverned(snapshot?: GovernedSnapshot): void {
+		if (this.#frozen) return;
+		const view = this.#mergedView();
+		if (snapshot) {
+			const drifted = this.#governedDrift(snapshot, view);
+			if (drifted.length > 0) {
+				throw new Error(
+					`Governed settings changed while the native root was launching (${drifted.join(", ")}); refusing to run an unadmitted role map.`,
+				);
+			}
+		}
+		this.#frozen = GOVERNED_FROZEN_PREFIXES.map(prefix => {
+			const segments = prefix.split(".");
+			return { segments, value: structuredClone(getByPath(view, segments)) };
+		});
+		this.#rebuildMerged();
+	}
+
+	/**
+	 * Capture the governed subtrees' effective values NOW (before MCP admission and session creation) so
+	 * {@link freezeGoverned} can prove nothing drifted in between. `ownRoles` are the roles the session
+	 * itself legitimately re-installs while it is created (retry-fallback role installation rewrites that
+	 * role's `modelRoles` value and `retry.fallbackChains` entry); every other difference aborts the launch.
+	 */
+	snapshotGoverned(ownRoles: readonly string[] = []): GovernedSnapshot {
+		const view = this.#mergedView();
+		return {
+			ownRoles: [...ownRoles],
+			values: GOVERNED_FROZEN_PREFIXES.map(prefix => ({
+				segments: prefix.split("."),
+				value: structuredClone(getByPath(view, prefix.split("."))),
+			})),
+		};
+	}
+
+	#governedDrift(snapshot: GovernedSnapshot, view: RawSettings): string[] {
+		const drifted: string[] = [];
+		for (const { segments, value } of snapshot.values) {
+			const now = getByPath(view, segments);
+			const id = segments.join(".");
+			if (id === "modelRoles" || id === "retry") {
+				// The session's own role may be re-installed; everything else must match exactly.
+				const strip = (raw: unknown): unknown => {
+					const copy = structuredClone(raw);
+					if (!isRecord(copy)) return copy;
+					const table =
+						id === "modelRoles" ? copy : isRecord(copy.fallbackChains) ? copy.fallbackChains : undefined;
+					if (table) for (const role of snapshot.ownRoles) delete table[role];
+					return copy;
+				};
+				if (!isDeepStrictEqual(strip(value), strip(now))) drifted.push(id);
+			} else if (!isDeepStrictEqual(value, now)) {
+				drifted.push(id);
+			}
+		}
+		return drifted;
+	}
+
+	/** Whether {@link freezeGoverned} ran on this instance (or on the instance an overlay reads through). */
+	get governedFrozen(): boolean {
+		return this.#frozen !== undefined || (this.#parent?.governedFrozen ?? false);
+	}
+	/** Install concrete role identities once, after admission has resolved the registry. */
+	bindGovernedModels(models: ReadonlyMap<string, GovernedModelIdentity>): void {
+		if (!this.governedFrozen || this.#parent || this.#governedModels) {
+			throw new Error("Governed model identities may only be bound once to a frozen root.");
+		}
+		this.#governedModels = new Map(
+			[...models].map(([name, model]) => [name, Object.freeze({ provider: model.provider, id: model.id, thinkingLevel: model.thinkingLevel })]),
+		);
+	}
+
+	governedModel(name: string): GovernedModelIdentity | undefined {
+		return this.#governedModels?.get(name) ?? this.#parent?.governedModel(name);
+	}
+	/** True only for an identity captured during this governed launch. */
+	hasGovernedModel(model: Pick<GovernedModelIdentity, "provider" | "id">): boolean {
+		if (this.#governedModels) {
+			for (const admitted of this.#governedModels.values()) {
+				if (admitted.provider === model.provider && admitted.id === model.id) return true;
+			}
+		}
+		return this.#parent?.hasGovernedModel(model) ?? false;
+	}
+
+
+	#assertNotFrozen(setting: AnySetting): void {
+		if (this.governedFrozen && GOVERNED_CHILD_FROZEN_PREFIXES.some(
+			prefix => setting.id === prefix || setting.id.startsWith(`${prefix}.`),
+		)) throw new SettingsFrozenError(setting.id);
+		const frozen = this.#frozen;
+		if (!frozen) return;
+		const own = setting.segments;
+		const overlaps = frozen.some(({ segments }) => {
+			const shared = Math.min(segments.length, own.length);
+			for (let i = 0; i < shared; i++) if (segments[i] !== own[i]) return false;
+			return true;
+		});
+		if (overlaps) throw new SettingsFrozenError(setting.id);
+	}
+
+	/**
 	 * Registry plumbing behind `Setting.get`: the configured value of `id` across all layers
 	 * (path-scoped entries resolved for this cwd), or `undefined` when unset — the handle
 	 * supplies the default. Read settings through their handles, not this.
@@ -1303,6 +1500,7 @@ export class Settings {
 	 * @throws Error when the value does not fit the definition's type or fails its `items`/`validate` check.
 	 */
 	writeValue(setting: AnySetting, value: unknown, layer: "global" | "override"): void {
+		this.#assertNotFrozen(setting);
 		if (this.#mirror) return this.#forward(this.#mirror, { op: "writeValue", id: setting.id, value, layer });
 		setting.assertWritable(value);
 		if (layer === "override" && setting === cfgModelRoles) {
@@ -1330,6 +1528,7 @@ export class Settings {
 	 * the default — supply the value.
 	 */
 	unsetGlobalValue(setting: AnySetting): void {
+		this.#assertNotFrozen(setting);
 		if (this.#mirror) return this.#forward(this.#mirror, { op: "unsetGlobalValue", id: setting.id });
 		const current = getByPath(this.#global, setting.segments);
 		if (current === undefined && !this.#softPins.has(setting)) return;
@@ -1350,6 +1549,7 @@ export class Settings {
 	 * @throws Error when `setting` is not a record or the entry fails the definition's `validate` check.
 	 */
 	writeEntry(setting: AnySetting, key: string, value: unknown): void {
+		this.#assertNotFrozen(setting);
 		if (setting.type !== "record") throw new Error(`Setting ${setting.id} is not a record`);
 		if (this.#mirror) return this.#forward(this.#mirror, { op: "writeEntry", id: setting.id, key, value });
 		if (value !== undefined) setting.assertWritable({ [key]: value });
@@ -1380,6 +1580,7 @@ export class Settings {
 	 * @throws Error when `setting` is not a list or the resulting list fails its `items`/`validate` check.
 	 */
 	writeMember(setting: AnySetting, item: string, { member }: { member: boolean }): void {
+		this.#assertNotFrozen(setting);
 		if (setting.type !== "array") throw new Error(`Setting ${setting.id} is not a list`);
 		if (this.#mirror) return this.#forward(this.#mirror, { op: "writeMember", id: setting.id, item, member });
 		const list = getByPath(this.#global, setting.segments);
@@ -1417,6 +1618,7 @@ export class Settings {
 	 * override/clear ends it.
 	 */
 	pinDefaultValue(setting: AnySetting): void {
+		this.#assertNotFrozen(setting);
 		if (this.#mirror) return this.#forward(this.#mirror, { op: "pinDefaultValue", id: setting.id });
 		const value = setting.default;
 		if (value === undefined || this.isConfigured(setting)) return;
@@ -1443,6 +1645,7 @@ export class Settings {
 
 	/** Registry plumbing behind `Setting.clearOverride`: drops the runtime override of `setting`. */
 	clearOverrideValue(setting: AnySetting): void {
+		this.#assertNotFrozen(setting);
 		if (this.#mirror) return this.#forward(this.#mirror, { op: "clearOverrideValue", id: setting.id });
 		if (setting === cfgModelRoles) {
 			this.#savedRuntimeModelRoleOverrides.clear();
@@ -1635,6 +1838,14 @@ export class Settings {
 	 * @throws Error when a configured value fails its definition's `validate` check.
 	 */
 	async cloneForCwd(cwd: string): Promise<Settings> {
+		// A clone re-reads the settings files, so a side session built from it (security scan, ACP) would run
+		// outside the frozen launch-time settings.
+		if (this.governedFrozen) {
+			throw new SettingsFrozenError(
+				"clone",
+				"Side sessions are unavailable: a governed native root runs from its launch-time settings and a settings clone would re-read them.",
+			);
+		}
 		if (this.#mirror) return this.#mirror.cloneForCwd(cwd);
 		let cloned: Settings;
 		if (this.#parent) {
@@ -2167,6 +2378,7 @@ export class Settings {
 	 * stale skip in place.
 	 */
 	setModelRole(role: ModelRole | string, modelId: string | undefined): void {
+		this.#assertNotFrozen(cfgModelRoles);
 		if (this.#mirror) return this.#forward(this.#mirror, { op: "setModelRole", role, modelId });
 		const prev = cfgModelRoles.get(this);
 		// Re-setting the persisted role (or clearing an absent one) stages no config.yml rewrite;
@@ -2213,6 +2425,7 @@ export class Settings {
 	 * Set a model role in the current project's settings layer.
 	 */
 	setProjectModelRole(role: ModelRole | string, modelId: string): void {
+		this.#assertNotFrozen(cfgModelRoles);
 		if (this.#mirror) return this.#forward(this.#mirror, { op: "setProjectModelRole", role, modelId });
 		this.#setProjectModelRoleValue(role, modelId);
 		this.#captureRuntimeModelRoleOverride(role);
@@ -2222,6 +2435,7 @@ export class Settings {
 	 * Clear a model role from the current project's settings layer.
 	 */
 	clearProjectModelRole(role: ModelRole | string): void {
+		this.#assertNotFrozen(cfgModelRoles);
 		if (this.#mirror) return this.#forward(this.#mirror, { op: "clearProjectModelRole", role });
 		this.#setProjectModelRoleValue(role, null);
 		this.#captureRuntimeModelRoleOverride(role);
@@ -2371,6 +2585,7 @@ export class Settings {
 	 * Override model roles (helper for modelRoles record).
 	 */
 	overrideModelRoles(roles: ReadOnlyDict<string>): void {
+		this.#assertNotFrozen(cfgModelRoles);
 		if (this.#mirror) return this.#forward(this.#mirror, { op: "overrideModelRoles", roles: { ...roles } });
 		const next = this.#runtimeModelRoleOverridesForEdit();
 		for (const [role, modelId] of Object.entries(roles)) {
@@ -2393,6 +2608,7 @@ export class Settings {
 	 * operator-owned model grants.
 	 */
 	overrideModelRolesWhole(roles: ReadOnlyDict<string | null>, options: { untrusted?: boolean } = {}): void {
+		this.#assertNotFrozen(cfgModelRoles);
 		if (this.#mirror) {
 			return this.#forward(this.#mirror, {
 				op: "overrideModelRolesWhole",
@@ -4434,7 +4650,9 @@ export class Settings {
 	#remerge(): void {
 		this.#revision++;
 		if (this.#parent) this.#syncedParentRevision = this.#parent.revision;
-		this.#merged = this.#mergeOverParent(this.#mergeOwnLayers(this.#ownLayers()));
+		const merged = this.#mergeOverParent(this.#mergeOwnLayers(this.#ownLayers()));
+		if (this.#frozen) for (const { segments, value } of this.#frozen) pinPath(merged, segments, value);
+		this.#merged = merged;
 	}
 
 	#ownLayers(): OwnLayers {

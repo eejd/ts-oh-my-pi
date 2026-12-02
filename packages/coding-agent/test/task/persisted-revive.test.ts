@@ -13,6 +13,7 @@ import { cfgAdvisorEnabled } from "@oh-my-pi/pi-coding-agent/advisor/settings";
 import type { EffectiveExtensionRoots } from "@oh-my-pi/pi-coding-agent/capability/types";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { parseModelPattern } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
+import { resolveNativeRootModels } from "@oh-my-pi/pi-coding-agent/main";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
 import type { PreparedExtension } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
@@ -551,6 +552,43 @@ describe("persisted subagent revival", () => {
 		perCallThinkingLevel: ConfiguredThinkingLevel | undefined,
 		extra: InitContract = {},
 	): InitContract => ({ perCallModel: true, perCallModelIdentity, perCallThinkingLevel, ...extra });
+	it("ignores tampered model and effort when reviving a governed worker", async () => {
+		const admitted = mockModel("admitted");
+		const switched = mockModel("switched");
+		const cwd = makeTempDir();
+		const file = await createPersistedSession(cwd, { agent: "worker", resolvedModel: "mock/admitted:low" });
+		const manager = await SessionManager.open(file);
+		manager.appendModelChange("mock/switched", "temporary");
+		manager.appendThinkingLevelChange("high");
+		await manager.close();
+		const ref = createRef(file);
+		const created = stubCreate();
+		await (await reviverFor(cwd, ref, { modelRegistry: stubRegistry([admitted, switched]) }))(ref);
+		expect((created.options?.modelPattern as string[])[0]).toBe("mock/switched");
+		const settings = Settings.isolated();
+		settings.freezeGoverned(settings.snapshotGoverned());
+		settings.bindGovernedModels(resolveNativeRootModels(
+			[{ name: "worker", description: "", source: "user", systemPrompt: "", model: ["mock/admitted:low"] }],
+			settings, stubRegistry([admitted, switched]),
+		));
+		await (await reviverFor(cwd, ref, { settings, modelRegistry: stubRegistry([admitted, switched]) }))(ref);
+		expect(created.options?.model).toEqual(admitted);
+		expect(created.options?.thinkingLevel).toBe(Effort.Low);
+		expect(created.options?.modelPatternParentFallback).toBeUndefined();
+	});
+	it("refuses governed revival when the admitted model is unavailable", async () => {
+		const admitted = mockModel("admitted");
+		const settings = Settings.isolated();
+		settings.freezeGoverned(settings.snapshotGoverned());
+		settings.bindGovernedModels(new Map([["worker", { ...admitted, thinkingLevel: Effort.Low }]]));
+		const created = stubCreate();
+		await expect(revivePersisted({ agent: "worker", resolvedModel: "mock/admitted:low" }, {
+			settings, modelRegistry: stubRegistry([mockModel("other")]),
+		})).rejects.toThrow("admitted model is unavailable");
+		expect(created.spy).not.toHaveBeenCalled();
+	});
+
+
 
 	const discoverAgents = (agents: AgentDefinition[] = []) =>
 		vi.spyOn(discoveryModule, "discoverAgents").mockResolvedValue({ agents, projectAgentsDir: null });

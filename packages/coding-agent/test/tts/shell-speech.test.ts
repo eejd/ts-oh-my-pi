@@ -142,6 +142,16 @@ afterEach(() => {
 });
 
 describe("say through the session's speech setup", () => {
+	test("refuses governed speech rather than falling back to another synthesizer", async () => {
+		const settings = Settings.isolated({ "speech.enabled": true });
+		settings.freezeGoverned(settings.snapshotGoverned());
+		const { host, services } = createHost({ settings });
+		expect(await host.handle({ op: ShellSpeechOp.Speak, id: 1, text: "Hello.", required: true }))
+			.toEqual({ configured: true, error: expect.stringMatching(/governed/) });
+		expect(services.streams).toHaveLength(0);
+		expect(services.cloud).toHaveLength(0);
+	});
+
 	test("declines until speech is set up, and still speaks when the shell requires it", async () => {
 		const { host, services } = createHost({ settings: Settings.isolated() });
 

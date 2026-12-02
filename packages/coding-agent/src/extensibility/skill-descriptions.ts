@@ -18,6 +18,7 @@ import {
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { ModelRegistry } from "../config/model-registry";
 import {
+	assertGovernedHelperModel,
 	resolveConfiguredModelPatterns,
 	resolveProviderModelReference,
 	resolveRoleChain,
@@ -78,6 +79,11 @@ export function createSkillDescriptionCompressor(
 	} = {},
 ): SkillDescriptionCompressor {
 	const select = (): Model<Api> | undefined => {
+		const checked = (model: Model<Api> | undefined, selector: string): Model<Api> | undefined => {
+			if (settings.governedFrozen) assertGovernedHelperModel(settings, model, registry.getAll(), selector);
+			return model;
+		};
+		const smolSelector = settings.getModelRole("smol")?.trim() || "@smol";
 		let available: Model<Api>[];
 		if (cfgOffline.get(settings)) {
 			// Offline mode reads only the session provider's catalog.
@@ -92,7 +98,7 @@ export function createSkillDescriptionCompressor(
 			// raw aggregator id, and suffixes, aliases and fallbacks still need the
 			// ordinary resolver's full precedence rules.
 			const firstPattern = resolveConfiguredModelPatterns(
-				settings.getModelRole("smol")?.trim() || "@smol",
+				smolSelector,
 				settings,
 			)[0];
 			const slash = firstPattern?.indexOf("/") ?? -1;
@@ -102,15 +108,14 @@ export function createSkillDescriptionCompressor(
 				if (provider && id) {
 					const scoped = registry.getAvailableForProviders(new Set([provider]));
 					const exact = resolveProviderModelReference(provider, id, scoped);
-					if (exact) return exact;
+					if (exact) return checked(exact, smolSelector);
 				}
 			}
 			available = registry.getAvailable();
 		}
-		return (
-			resolveRoleChain("smol", settings, available)[0]?.model ??
-			resolveRoleSelection(["tiny"], settings, available)?.model
-		);
+		const smol = resolveRoleChain("smol", settings, available)[0]?.model;
+		if (smol) return checked(smol, smolSelector);
+		return checked(resolveRoleSelection(["tiny"], settings, available)?.model, settings.getModelRole("tiny")?.trim() || "@tiny");
 	};
 	return {
 		modelKey() {

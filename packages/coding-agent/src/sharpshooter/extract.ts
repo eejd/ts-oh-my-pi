@@ -6,7 +6,7 @@ import { logger, prompt } from "@oh-my-pi/pi-utils";
 import { segmentGraphemes } from "@oh-my-pi/pi-utils/graphemes";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { ModelRegistry } from "../config/model-registry";
-import { getModelMatchPreferences, resolveModelRoleValue, resolveRoleSelection } from "../config/model-resolver";
+import { assertGovernedHelperModel, getModelMatchPreferences, resolveModelRoleValue, resolveRoleSelection } from "../config/model-resolver";
 import type { Settings } from "../config/settings";
 import extractInputTemplate from "../prompts/memories/sharpshooter-extract-input.md" with { type: "text" };
 import extractSystemTemplate from "../prompts/memories/sharpshooter-extract-system.md" with { type: "text" };
@@ -171,17 +171,23 @@ export async function resolveSharpshooterModel(
 	provider?: string,
 ): Promise<Model | undefined> {
 	const offline = cfgOffline.get(settings);
-	if (offline && !provider) return undefined;
-	const models = offline
-		? modelRegistry.getAll().filter(model => model.provider === provider)
-		: modelRegistry.getAll();
+	if (offline && !provider) {
+		assertGovernedHelperModel(settings, undefined, [], cfgSharpshooterModel.get(settings));
+		return undefined;
+	}
+	const allModels = modelRegistry.getAll();
+	const models = offline ? allModels.filter(model => model.provider === provider) : allModels;
 	const selector = cfgSharpshooterModel.get(settings);
 	if (selector) {
 		const resolved = resolveModelRoleValue(selector, models, {
 			settings,
 			matchPreferences: getModelMatchPreferences(settings),
 		});
-		if (resolved.model) return resolved.model;
+		if (resolved.model) {
+			assertGovernedHelperModel(settings, resolved.model, allModels, selector);
+			return resolved.model;
+		}
+		assertGovernedHelperModel(settings, undefined, allModels, selector);
 		logger.debug("Sharpshooter extraction model selector did not resolve", { selector });
 	}
 
@@ -191,6 +197,7 @@ export async function resolveSharpshooterModel(
 		settings,
 		offline ? available.filter(model => model.provider === provider) : available,
 	)?.model;
+	assertGovernedHelperModel(settings, fallback, allModels, settings.getModelRole("smol"));
 	if (!fallback) logger.debug("Sharpshooter extraction skipped: no model available");
 	return fallback;
 }

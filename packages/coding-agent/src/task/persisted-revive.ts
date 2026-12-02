@@ -14,7 +14,7 @@ import {
 	resolveExactModelIdentity,
 } from "../config/model-resolver";
 import { formatModelRoleAlias } from "../config/model-roles";
-import type { Settings } from "../config/settings";
+import type { GovernedModelIdentity, Settings } from "../config/settings";
 import { MCPManager, type MCPManagerApi } from "../mcp/manager";
 import { initializeExtensions } from "../modes/runtime-init";
 import type { AsyncJobManagerApi } from "../async";
@@ -404,13 +404,32 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 	const agentAccountPools = validateAgentAccountPools(cfgTaskAgentAccountPools.get(spec.settings));
 	const oauthAccountPools =
 		init.agent && Object.hasOwn(agentAccountPools, init.agent) ? agentAccountPools[init.agent] : undefined;
+	let governedModel: Model | undefined;
+	let governedThinking: GovernedModelIdentity | undefined;
+	if (spec.settings.governedFrozen) {
+		governedThinking = init.agent ? spec.settings.governedModel(init.agent) : undefined;
+		if (!governedThinking || governedThinking.thinkingLevel === undefined || init.perCallModel) {
+			await reopened.close();
+			throw new Error("Governed revival lacks an admitted role model and effort.");
+		}
+		try {
+			await spec.modelRegistry.awaitBackgroundRefresh();
+			governedModel = spec.modelRegistry.getAvailable().find(
+				model => model.provider === governedThinking?.provider && model.id === governedThinking.id,
+			);
+			if (!governedModel) throw new Error("The governed child's admitted model is unavailable for revival.");
+		} catch (error) {
+			await reopened.close();
+			throw error;
+		}
+	}
 	const spawnModelPattern =
 		init.modelRole && init.modelRole !== "default"
 			? [formatModelRoleAlias(init.modelRole), ...(init.resolvedModel ? [init.resolvedModel] : [])]
 			: init.resolvedModel;
 	// A session-local switch since spawn (a prewalk handoff) is the model the agent
 	// was working on; the spawn selection only backs it up when it is unavailable.
-	const sessionLocalModel = reopened.getSessionLocalModelChange()?.model;
+	const sessionLocalModel = spec.settings.governedFrozen ? undefined : reopened.getSessionLocalModelChange()?.model;
 	// A per-call worker revives only onto its exact saved model: no role alias, no auth fallback.
 	const persistedModelPattern = init.perCallModel
 		? undefined
@@ -445,9 +464,13 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 			// frames ride the same bus the RPC/collab surfaces subscribed to.
 			subagentEventBus: spec.subagentEventBus,
 			modelRegistry: spec.modelRegistry,
-			...(perCallModel ? { model: perCallModel, thinkingLevel: init.perCallThinkingLevel ?? undefined } : {}),
-			...(persistedModelPattern ? { modelPattern: persistedModelPattern } : {}),
-			modelPatternParentFallback: init.perCallModel ? undefined : init.resolvedModel,
+			...(governedModel
+				? { model: governedModel, thinkingLevel: governedThinking!.thinkingLevel, disableModelFallback: true, disableServerSideFallback: true }
+				: {
+					...(perCallModel ? { model: perCallModel, thinkingLevel: init.perCallThinkingLevel ?? undefined } : {}),
+					...(persistedModelPattern ? { modelPattern: persistedModelPattern } : {}),
+					modelPatternParentFallback: init.perCallModel ? undefined : init.resolvedModel,
+				}),
 			settings: subagentSettings,
 			sessionManager: reopened,
 			agentId: ref.id,

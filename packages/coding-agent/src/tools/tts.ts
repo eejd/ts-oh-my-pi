@@ -131,6 +131,7 @@ export const ttsTool: CustomTool<typeof ttsSchema, TtsToolDetails> = {
 		const outputPath = resolveToCwd(params.output_path, cwd);
 		const codec: TtsCodec = outputPath.toLowerCase().endsWith(".wav") ? "wav" : "mp3";
 		const settingsInstance = ctx.settings ?? settings;
+		if (settingsInstance.governedFrozen) throw new Error("Speech synthesis is unavailable in a governed session.");
 
 		const synthesizeLocal = async (model: Model): Promise<TtsResult> => {
 			const voice = readLocalVoice(settingsInstance);

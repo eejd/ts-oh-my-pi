@@ -269,6 +269,7 @@ export async function generateSessionTitle(
 	credentialSourceSessionId?: string,
 	onUsage?: TitleUsageReporter,
 ): Promise<string | null> {
+	if (settings.governedFrozen) return null;
 	// Defer titling for greetings / acknowledgements / empty input. The default
 	// tiny title model can't reliably decline trivial input, so this happens
 	// deterministically before any model is invoked; the caller retries on the
@@ -358,6 +359,7 @@ export async function generateTitleOnline(
 	credentialSourceSessionId?: string,
 	onUsage?: TitleUsageReporter,
 ): Promise<string | null> {
+	if (settings.governedFrozen) return null;
 	const models = getTitleModels(registry, settings, currentModel);
 	if (models.length === 0) {
 		logger.warn("title-generator: no title model found", { titleSessionId: sessionId, reason: "no-title-model" });

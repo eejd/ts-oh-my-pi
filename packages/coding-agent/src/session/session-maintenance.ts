@@ -4090,6 +4090,7 @@ export class SessionMaintenance {
 
 		const addCandidate = (model: Model | undefined): void => {
 			if (!model || offlineBlocked(model)) return;
+			if (settings.governedFrozen && !settings.hasGovernedModel(model)) return;
 			const key = `${model.provider}/${model.id}`;
 			if (seen.has(key)) return;
 			seen.add(key);
@@ -4115,6 +4116,7 @@ export class SessionMaintenance {
 			// Offline skips other providers' models without consuming the single
 			// largest-context slot; a caller-filter rejection still consumes it.
 			if (offlineBlocked(model)) continue;
+			if (settings.governedFrozen && !settings.hasGovernedModel(model)) continue;
 			if (!seen.has(`${model.provider}/${model.id}`)) {
 				addCandidate(model);
 				break;

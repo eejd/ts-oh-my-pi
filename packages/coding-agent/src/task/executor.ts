@@ -117,6 +117,7 @@ import { type ConfiguredThinkingLevel } from "../utils/render-utils";
 import type { ContextFileEntry, ToolSession } from "../tools";
 import { resolveEvalBackends } from "../tools/eval-backends";
 import { ExactToolCeiling, ExactToolScopeError, type ExactToolScopeSpec, normalizeExactToolNames, resolveExactMcpOrigins, assertExactMcpOriginsUnchanged } from "../tools/exact-tool-scope";
+import { getExactRoleMcpOrigins } from "../tools/exact-mcp-manager";
 import { isIrcEnabled } from "../irc/messaging";
 import { LIST_STATUS_ORDER } from "../irc/irc-types";
 import { DEFAULT_PEER_ROSTER_LIMIT } from "../irc/irc-types";
@@ -5000,7 +5001,8 @@ function createWarmSubagentReviver(capture: WarmReviveCapture): AgentReviver {
  * read from `options.settings`; a call without settings runs here.
  */
 export async function runSubprocess(options: ExecutorOptions): Promise<SingleResult> {
-	const pool = isMainThread() && options.settings && options.agent.toolScope !== "exact"
+	// Governed identities live in the frozen settings hierarchy and must never cross a worker boundary.
+	const pool = isMainThread() && options.settings && !options.settings.governedFrozen && options.agent.toolScope !== "exact"
 		? subagentWorkerPool(options.settings) : undefined;
 	return pool ? runSubprocessPlaced(pool, options, runSubprocessOnThisThread) : runSubprocessOnThisThread(options);
 }
@@ -5312,6 +5314,9 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 							modelRole ?? resolveExplicitModelRole(modelPatterns, subagentSettings),
 						)
 					: undefined;
+			// A governed native root never swaps an admitted role's model for the parent's when its credentials
+			// fail to resolve: the spawn runs the admitted model (and fails) rather than another model/effort.
+			const authFallbackPattern = settings.governedFrozen ? undefined : options.parentActiveModelPattern;
 			const {
 				model,
 				thinkingLevel: resolvedThinkingLevel,
@@ -5319,17 +5324,22 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 				authFallbackUsed,
 				warning: modelResolutionWarning,
 			} = await awaitAbortable(
-				resolveModelOverrideWithAuthFallback(
-					modelPatterns,
-					options.parentActiveModelPattern,
-					modelRegistry,
-					settings,
-					id,
-					{ exactOnly: !!options.perCallModelGrants, allowedProvider },
-				),
+				resolveModelOverrideWithAuthFallback(modelPatterns, authFallbackPattern, modelRegistry, settings, id, {
+					exactOnly: !!options.perCallModelGrants,
+					allowedProvider,
+				}),
 			);
 			if (cfgOffline.get(settings) && !model) {
 				throw new Error("Offline mode: no subagent model is available on the active parent provider.");
+			}
+			if (settings.governedFrozen && !model) {
+				throw new Error("The governed child role's admitted model is unavailable.");
+			}
+			if (settings.governedFrozen) {
+				const admitted = settings.governedModel(agent.name);
+				if (!admitted || !model || model.provider !== admitted.provider || model.id !== admitted.id) {
+					throw new Error(`The governed child "${agent.name}" no longer resolves to its admitted model.`);
+				}
 			}
 			if (options.perCallModelGrants && !model) {
 				throw new PerCallModelError(
@@ -5404,8 +5414,9 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			// A per-call `model` is caller-chosen too, so its `:level` is held to the same
 			// ceiling, and a model whose lowest effort is above it fails the spawn
 			// exactly as an `effort` hint does.
+			const requestedEffort = settings.governedFrozen ? undefined : options.effort;
 			const spawnEffortCeiling =
-				options.effort !== undefined || options.perCallModelGrants ? cfgTaskMaxEffort.get(settings) : undefined;
+				requestedEffort !== undefined || options.perCallModelGrants ? cfgTaskMaxEffort.get(settings) : undefined;
 			if (model && spawnEffortCeiling) assertModelSupportsEffortCeiling(model, spawnEffortCeiling);
 			// A per-call `model`'s explicit `:level` comes from the same caller as
 			// `effort` and is the more precise of the two, so it wins; `:auto`
@@ -5413,8 +5424,8 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			const perCallLevel =
 				options.callerSelectedModel && explicitThinkingLevel && resolvedThinkingLevel !== AUTO_THINKING;
 			const effortLevel =
-				options.effort !== undefined && !perCallLevel
-					? resolveTaskEffortLevel(model, options.effort, spawnEffortCeiling)
+				requestedEffort !== undefined && !perCallLevel
+					? resolveTaskEffortLevel(model, requestedEffort, spawnEffortCeiling)
 					: undefined;
 			const explicitLevel =
 				explicitThinkingLevel && resolvedThinkingLevel !== AUTO_THINKING
@@ -5499,14 +5510,14 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			const perCallModelGrants = options.perCallModelGrants;
 			let prewalk: Prewalk | undefined;
 			const judgmentUsage: JudgmentUsage[] = [];
-			const unconditionalPattern = perCallModelGrants
+			const unconditionalPattern = perCallModelGrants || settings.governedFrozen
 				? undefined
 				: resolveAgentPrewalkPattern({
 						settingsOverride: cfgTaskAgentPrewalk.get(settings)[agent.name],
 						agentPrewalk: resolveAgentPrewalkDefault(agent, cfgTaskPrewalk.get(settings)),
 					});
 			const autoEntry =
-				unconditionalPattern === undefined && !perCallModelGrants && !restrictToolNames
+				unconditionalPattern === undefined && !perCallModelGrants && !settings.governedFrozen && !restrictToolNames
 					? cfgTaskAgentPrewalkAuto.get(settings)[agent.name]?.trim()
 					: undefined;
 			const autoTarget = cfgPrewalkAutoTarget.get(settings);
@@ -5559,6 +5570,11 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			let toolScope: ExactToolScopeSpec | undefined;
 			if (exactScope && toolNames) {
 				if (options.customTools?.length) throw new ExactToolScopeError(`Agent "${agent.name}" has an exact tool scope; custom tool injection is not permitted.`);
+				if (settings.governedFrozen && mcpManager) {
+					const admitted = getExactRoleMcpOrigins(mcpManager, agent.name);
+					if (!admitted) throw new ExactToolScopeError(`Agent "${agent.name}" has no admitted MCP origin snapshot.`);
+					assertExactMcpOriginsUnchanged(admitted, mcpManager.getTools(options.mcpToolScope));
+				}
 				toolScope = {
 					names: toolNames,
 					mcpOrigins: resolveExactMcpOrigins(toolNames, mcpManager?.getTools(options.mcpToolScope) ?? []),
@@ -5594,11 +5610,12 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					model,
 					modelPattern: model || modelOverride === undefined ? undefined : modelPatterns,
 					modelPatternParentFallback:
-						model || modelOverride === undefined ? undefined : options.parentActiveModelPattern,
+						model || modelOverride === undefined ? undefined : authFallbackPattern,
 					modelPatternFallbackRole:
 						model || modelOverride === undefined ? undefined : subagentRetryFallbackRole(id),
 					modelPatternDefaultFallbackChain:
 						model || modelOverride === undefined ? undefined : inheritedRetryFallbackChain,
+					...(settings.governedFrozen ? { disableModelFallback: true, disableServerSideFallback: true } : {}),
 					thinkingLevel: effectiveThinkingLevel,
 					...(perCallModelGrants || allowedProvider !== undefined
 						? {

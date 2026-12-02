@@ -445,14 +445,19 @@ describe("edit tool in magic mode", () => {
 	function magicTool(
 		cwd: string,
 		respond: (messages: Message[], model: Model<Api>) => AssistantMessage,
-		options: { settings?: Record<string, string>; roles?: Record<string, string>; models?: Model<Api>[] } = {},
+		options: { settings?: Record<string, string>; roles?: Record<string, string>; models?: Model<Api>[]; governed?: boolean | "allowed" } = {},
 	) {
 		const settings = Settings.isolated({ "edit.mode": "magic", ...options.settings });
 		const roles: Record<string, string> = { smol: "llama.cpp/apply-model", ...options.roles };
 		for (const role in roles) settings.setModelRole(role, roles[role]);
+		if (options.governed) {
+			settings.freezeGoverned(settings.snapshotGoverned());
+			settings.bindGovernedModels(new Map([["worker", { ...APPLY_MODEL, id: options.governed === "allowed" ? APPLY_MODEL.id : "different-model" }]]));
+		}
 		const session = makeSession(cwd, settings, {
 			modelRegistry: {
 				getAvailable: () => options.models ?? [APPLY_MODEL],
+				getAll: () => options.models ?? [APPLY_MODEL],
 				getApiKey: async () => "test-key",
 				resolver: () => async () => "test-key",
 			} as unknown as ModelRegistry,
@@ -470,6 +475,21 @@ describe("edit tool in magic mode", () => {
 		(...calls: Call[]) =>
 		(messages: Message[]) =>
 			messages.length === 1 ? toolMsg(calls) : DONE;
+
+	it("refuses an unadmitted magic helper while ordinary editing works", async () => {
+		const cwd = await dirWith({ "sample.ts": SOURCE });
+		const ordinary = magicTool(cwd, once(replace("return sum;", "return sum + 1;")));
+		await ordinary.tool.execute("ordinary", { input: "# sample.ts\n- Change the return." });
+		expect(ordinary.calls.length).toBeGreaterThan(0);
+		vi.restoreAllMocks();
+		const governed = magicTool(cwd, once(), { governed: true });
+		await expect(governed.tool.execute("governed", { input: "# sample.ts\n- Change the return." })).rejects.toThrow(/governed/);
+		expect(governed.calls).toHaveLength(0);
+		vi.restoreAllMocks();
+		const allowed = magicTool(cwd, once(replace("return sum + 1;", "return sum + 2;")), { governed: "allowed" });
+		await allowed.tool.execute("allowed", { input: "# sample.ts\n- Change the return again." });
+		expect(allowed.calls.length).toBeGreaterThan(0);
+	});
 
 	it("takes a `# path` payload, drives the apply tools, and returns the applied diff", async () => {
 		const cwd = await dirWith({ "sample.ts": SOURCE });

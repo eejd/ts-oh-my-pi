@@ -657,6 +657,10 @@ export class InputController {
 
 	/** Apply a level picked in Tern's effort menu to the session being viewed. */
 	setThinkingFromComposer(value: string | undefined): void {
+		if (this.ctx.session.sessionStateLocked) {
+			this.ctx.showStatus("Effort is fixed by this governed native root's role.");
+			return;
+		}
 		const level = value === undefined ? undefined : parseConfiguredThinkingLevel(value);
 		const viewed = this.ctx.viewSession;
 		if (level === undefined || !viewed.getAvailableEffortSelectors().includes(level)) return;
@@ -3287,6 +3291,11 @@ export class InputController {
 	}
 
 	cycleThinkingLevel(): void {
+		// The lock is the governed root's: it also covers a focused child's cycle, whose model comes from its admitted role.
+		if (this.ctx.session.sessionStateLocked) {
+			this.ctx.showStatus("Model and thinking are fixed by this governed native root's role (effort cycle).");
+			return;
+		}
 		const newLevel = this.ctx.viewSession.cycleThinkingLevel();
 		if (newLevel === undefined) {
 			this.ctx.showStatus("Current model does not support thinking");
@@ -3297,6 +3306,10 @@ export class InputController {
 	}
 
 	async cycleRoleModel(direction: "forward" | "backward" = "forward"): Promise<void> {
+		if (this.ctx.session.sessionStateLocked) {
+			this.ctx.showStatus("Model and thinking are fixed by this governed native root's role (model cycle).");
+			return;
+		}
 		try {
 			const cycleOrder = cfgCycleOrder.get(settings);
 			const result = await this.ctx.viewSession.cycleRoleModels(cycleOrder, direction);

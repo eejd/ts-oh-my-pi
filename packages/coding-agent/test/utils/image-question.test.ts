@@ -47,6 +47,14 @@ function makeSession(active: Model<Api>, available: Model<Api>[], settings = Set
 		getActiveModel: () => active,
 	} as unknown as ToolSession;
 }
+it("refuses image questions in governed sessions while ordinary sessions retain routing", () => {
+	const vision = makeProxyModel("vision");
+	expect(resolveImageQuestionModel(makeSession(vision, [vision])).model).toBe(vision);
+	const governed = Settings.isolated();
+	governed.freezeGoverned(governed.snapshotGoverned());
+	expect(() => resolveImageQuestionModel(makeSession(vision, [vision], governed))).toThrow(/governed/);
+});
+
 
 describe("resolveImageQuestionModel wire truth (#9697)", () => {
 	it("skips a wire-stripped model that declares image input, throwing when nothing else can see", () => {
@@ -104,6 +112,15 @@ describe("askImageQuestion", () => {
 		const resolved = { model, selectedPattern: "myproxy/vision" } as ResolvedImageQuestionModel;
 		return askImageQuestion(session, resolved, image, "what?", undefined, completeImpl);
 	}
+	it("refuses a directly supplied model in a governed session", async () => {
+		const settings = Settings.isolated();
+		settings.freezeGoverned(settings.snapshotGoverned());
+		let calls = 0;
+		await expect(ask({ settings }, (async () => calls++) as unknown as typeof completeSimple))
+			.rejects.toThrow(/governed/);
+		expect(calls).toBe(0);
+	});
+
 
 	it("sends no image question once the session is at its cost cap", async () => {
 		const costGate = new CostGate(Settings.isolated({ "session.maxCost": 1 }), 1.2, () => {});

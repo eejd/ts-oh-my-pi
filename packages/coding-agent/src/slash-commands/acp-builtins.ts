@@ -1,5 +1,5 @@
 import type { AvailableCommand } from "@oh-my-pi/pi-utils/acp";
-import { BUILTIN_SLASH_COMMANDS_INTERNAL, lookupBuiltinSlashCommand } from "./builtin-registry";
+import { BUILTIN_SLASH_COMMANDS_INTERNAL, isGovernedBuiltinBlocked, lookupBuiltinSlashCommand } from "./builtin-registry";
 import { parseSlashCommand } from "./helpers/parse";
 import type { AcpBuiltinSlashCommandResult, SlashCommandRuntime } from "./types";
 
@@ -63,7 +63,12 @@ export async function executeAcpBuiltinSlashCommand(
 	const parsed = parseSlashCommand(text);
 	if (!parsed) return false;
 	const command = lookupBuiltinSlashCommand(parsed.name);
-	if (!command?.handle) return false;
+	if (!command) return false;
+	if (runtime.session.sessionStateLocked && isGovernedBuiltinBlocked(command.name, parsed.args)) {
+		await runtime.output(`/${command.name} is unavailable in a governed native root.`);
+		return { consumed: true, failed: true };
+	}
+	if (!command.handle) return false;
 	const result = await command.handle(parsed, runtime);
 	if (result === undefined) return { consumed: true };
 	return result;

@@ -16,6 +16,7 @@ export const launchHelp = {
 		}),
 	},
 	flags: {
+		agent: Flags.string({ description: "Start a governed native agent by name (locks its role, tools, and session)" }),
 		model: Flags.string({
 			description: 'Model to use (fuzzy match: "opus", "gpt-5.2"; exact with a provider: "openai/gpt-5.2")',
 		}),

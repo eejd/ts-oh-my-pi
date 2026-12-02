@@ -397,6 +397,8 @@ export const cfgTaskPerCallModel = register({
  * which the live merged value includes, can only turn it off.
  */
 export function perCallModelEnabled(settings: Settings, invocationKind: "task" | "eval"): boolean {
+	// A governed native root takes every child's model from its admitted role.
+	if (settings.governedFrozen) return false;
 	return [settings.grantAuthority(), settings].every(layers => {
 		const mode = cfgTaskPerCallModel.get(layers);
 		return mode === "on" || (mode === "eval" && invocationKind === "eval");

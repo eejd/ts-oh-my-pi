@@ -1263,6 +1263,13 @@ export class SessionAdvisors {
 				autoThinking = sel.thinkingLevel === AUTO_THINKING;
 				thinkingLevel = concreteThinkingLevel(sel.thinkingLevel);
 			}
+			if (this.#host.settings.governedFrozen && !this.#host.settings.hasGovernedModel(model)) {
+				this.#advisorStatuses.set(slug, { name: config.name, status: "no_model" });
+				if (emitWarnings) {
+					this.#host.emitNotice("warning", `Advisor "${config.name}": model was not admitted to this governed session`, "advisor");
+				}
+				continue;
+			}
 			// Clamp the effort against the resolved model. Historically we defaulted
 			// to `ThinkingLevel.Medium` unconditionally, which threw at first stream
 			// on reasoning models that expose no controllable effort surface
@@ -1528,6 +1535,9 @@ export class SessionAdvisors {
 			};
 			const baseAdvisorStreamFn = this.#advisorStreamFn ?? streamSimple;
 			const advisorStreamFn: StreamFn = (requestModel, context, streamOptions) => {
+				if (this.#host.settings.governedFrozen && !this.#host.settings.hasGovernedModel(requestModel)) {
+					throw new Error("Advisor model was not admitted to this governed session.");
+				}
 				if (
 					cfgOffline.get(this.#host.settings) &&
 					requestModel.provider !== this.#host.agent.state.model?.provider
@@ -2225,6 +2235,7 @@ export class SessionAdvisors {
 		const primaryModel =
 			resolvedPrimary.model ?? this.#host.modelRegistry.find(originalSelector.provider, originalSelector.id);
 		if (!primaryModel || !this.#canReplayAdvisorHistory(advisor, primaryModel)) return;
+		if (this.#host.settings.governedFrozen && !this.#host.settings.hasGovernedModel(primaryModel)) return;
 		const apiKey = await this.#host.modelRegistry.getApiKey(primaryModel, advisor.providerSessionId, { signal });
 		if (!apiKey) return;
 		signal.throwIfAborted();
@@ -2383,6 +2394,7 @@ export class SessionAdvisors {
 				const resolved = resolveModelOverride([selector.raw], this.#host.modelRegistry, this.#host.settings);
 				const candidate = resolved.model ?? this.#host.modelRegistry.find(selector.provider, selector.id);
 				if (!candidate || modelsAreEqual(candidate, currentModel)) continue;
+				if (this.#host.settings.governedFrozen && !this.#host.settings.hasGovernedModel(candidate)) continue;
 				if (cfgOffline.get(this.#host.settings) && candidate.provider !== this.#host.agent.state.model?.provider)
 					continue;
 				if (!this.#canReplayAdvisorHistory(advisor, candidate)) continue;
