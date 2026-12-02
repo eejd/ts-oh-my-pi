@@ -293,6 +293,8 @@ export interface AgentSessionConfig {
 	skillsSettings?: SkillsSettings;
 	/** Tools are exactly the explicit list (`restrictToolNames` session option); goal and plan mode are unavailable. */
 	restrictToolNames?: boolean;
+	/** Exact role sessions reject host tool replacement. */
+	exactToolScope?: boolean;
 	/** Whether this session may start memory backends. Defaults to true. */
 	memoryEnabled?: boolean;
 	/** Agent directory used when changing memory backends in a live session. */

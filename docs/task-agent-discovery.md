@@ -27,7 +27,7 @@ It covers runtime behavior as implemented today, including precedence, invalid-d
 Task agents normalize into `AgentDefinition` (`src/task/types.ts`):
 
 - required `name`, `description`, and `systemPrompt`
-- optional `tools`, `spawns`, prioritized `model` list, `thinkingLevel`, `output`, `blocking`, `structured`, `autoloadSkills`, `readSummarize`, `prewalk`, `advisor`
+- optional `tools`, `spawns`, `toolScope`, prioritized `model` list, `thinkingLevel`, `output`, `blocking`, `structured`, `autoloadSkills`, `readSummarize`, `prewalk`, `advisor`
 - `source`: `"bundled" | "user" | "project"` (extension agents are tagged with their extension root's project/user level)
 - optional `filePath`
 
@@ -37,7 +37,8 @@ Parsing comes from frontmatter via `parseAgentFields()` (`src/discovery/helpers.
 - `main` and `sub` are reserved names (checked after trimming and lowercasing); definitions using them are invalid
 - `tools` accepts CSV or array; legacy tool aliases are normalized and mixed arrays retain their string entries. Omitted or YAML-null `tools` selects the default built-in toolset. Any other declaration with no tool names (including `tools: []`, empty CSV, or malformed scalar/array values) selects no built-ins. Structured children still receive the required `yield` tool; MCP, extension, and custom tools remain additive.
 - `spawns` accepts `*`, CSV, or array
-- backward-compat behavior: if `spawns` missing but `tools` includes `task`, `spawns` becomes `*`
+- backward-compat behavior: if `spawns` missing but `tools` includes `task`, `spawns` becomes `*` (not for `toolScope: exact`)
+- `toolScope: exact` makes `tools` an enforced ceiling; any other `toolScope` value, or `exact` without an explicit `tools` array, makes the definition invalid.
 - `output` is passed through as opaque schema data
 - `read-summarize: false` (normalized to `readSummarize`) disables structural summaries for the subagent's `read` tool — `runSubprocess` applies a `read.summarize.enabled: false` override on the child's isolated settings (`src/task/executor.ts`). `scout` ships with it disabled. When absent, the child inherits the parent's read-summary setting.
 - `model` accepts one selector, CSV, or an array. Entries are tried in order after role aliases are expanded.
@@ -390,6 +391,16 @@ If denied: `Cannot spawn '...'. Allowed: ...`.
 `task.maxRecursionDepth` defaults to `1`; a negative value disables the cap. Depth counts from the top-level session (depth `0`), so `0` removes `task` from the top-level session and disables subagents entirely, while `1` allows one generation of subagents that cannot nest. The shared policy rejects a spawn when the current task depth has already reached the cap. When a child reaches the cap, `runSubprocess` also removes `task` from its tool list and sets its spawn policy empty.
 
 For an explicit agent tool list, `runSubprocess` auto-adds `task` when `spawns` is declared and depth permits it. The legacy `exec` entry expands to `bash` plus `eval` when an eval backend is available. A list containing `task` or `bash` also gains `wait` unless the parent requires an exact restricted tool list; tool construction still omits `wait` when there is no async, IRC, or service wake source. Outbound peer messaging requires `write` in the child tool list and IRC enabled; inbound steering does not.
+
+### Exact tool scope
+
+An agent with `toolScope: exact` can hold only the tools named by `tools`, plus the task-protocol `yield` tool. Exact agents always use the structured result contract. The registry ceiling also bounds deferred and eval lookups, live reconciliation and late extension registration.
+
+- No automatic task, wait, sibling tools, transport or tool-command mounts; `exec` is rejected and omitted `spawns` means none.
+- Every declared name must be available. Individually selected MCP tools must match the trusted manager's raw server and tool origins; exact children do not discover ambient MCP tools or accept injected custom tools.
+- Plan mode intersects the declaration with the plan tools. Persisted exact children are revalidated against the current definition, spawn allowlist and MCP origins before cold revival.
+
+This is programmatic enforcement against model-initiated tool use, not a sandbox against a malicious owner or trusted extension.
 
 ## Plan mode behavior
 

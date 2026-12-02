@@ -290,6 +290,8 @@ export interface AgentDefinition {
 	systemPrompt: string;
 	tools?: string[];
 	spawns?: string[] | "*";
+	/** Enforce the declared tool names as a registry ceiling. */
+	toolScope?: "exact";
 	model?: string[];
 	thinkingLevel?: ConfiguredThinkingLevel;
 	output?: unknown;

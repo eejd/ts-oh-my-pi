@@ -1083,6 +1083,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	readonly settings: Settings;
 	/** Tools are exactly the explicit list (`--no-tools`, structured children): no goal or plan mode. */
 	readonly restrictToolNames: boolean;
+	readonly #exactToolScope: boolean;
 	/** Session-start policy, independent of the selected project memory backend. */
 	readonly memoryEnabled: boolean;
 	#costGate: CostGateApi;
@@ -2453,6 +2454,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#skillDescriptions = config.skillDescriptions ?? new SkillDescriptionCatalog();
 		this.#mcpNamespaces = config.mcpNamespaces;
 		this.restrictToolNames = config.restrictToolNames === true;
+		this.#exactToolScope = config.exactToolScope === true;
 		this.memoryEnabled = config.memoryEnabled ?? true;
 		this.#modelRegistry = config.modelRegistry;
 		this.#allowSessionModelFallback = config.allowSessionModelFallback === true;
@@ -8672,6 +8674,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** Replaces host-owned RPC tools before the next model call. */
 	refreshRpcHostTools(rpcTools: AgentTool[]): Promise<void> {
+		if (this.#exactToolScope) return Promise.reject(new Error("RPC host tools cannot replace an exact tool scope."));
 		return this.#tools.refreshRpcHostTools(rpcTools);
 	}
 

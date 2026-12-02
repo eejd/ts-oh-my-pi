@@ -12,6 +12,8 @@ import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
 import type { MCPResource, MCPResourceReadResult, MCPResourceTemplate } from "@oh-my-pi/pi-coding-agent/mcp/types";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
+import { ExactToolCeiling } from "@oh-my-pi/pi-coding-agent/tools/exact-tool-scope";
+import { resolveVibeMcpManager } from "@oh-my-pi/pi-coding-agent/vibe/runtime";
 import { withTimeout } from "@oh-my-pi/pi-utils";
 import { readText } from "../helpers/ucodingagen8";
 
@@ -84,6 +86,26 @@ describe("McpProtocolHandler", () => {
 		MCPManager.resetForTests();
 		InternalUrlRouter.resetForTests();
 	});
+	it("denies ambient MCP resources and vibe manager fallback only in exact sessions", async () => {
+		serveText("server-a", "test://doc", "ordinary resource");
+		const ordinary = createToolSession();
+		const exact = createToolSession();
+		exact.toolCeiling = new ExactToolCeiling({ names: ["read"], mcpOrigins: {} });
+		expect(readText(await new ReadTool(ordinary).execute("ordinary", { path: "mcp://test://doc" }))).toContain("ordinary resource");
+		await expect(new ReadTool(exact).execute("exact", { path: "mcp://test://doc" })).rejects.toThrow(/exact tool scope/);
+		expect(resolveVibeMcpManager(ordinary)).toBe(MCPManager.instance());
+		expect(resolveVibeMcpManager(exact)).toBeUndefined();
+	});
+	it("does not consult ambient MCP for an unknown skill in an exact session", async () => {
+		serveText("server-a", "skill://hidden/item", "ambient skill");
+		const ordinary = createToolSession();
+		const exact = createToolSession();
+		exact.toolCeiling = new ExactToolCeiling({ names: ["read"], mcpOrigins: {} });
+		expect(readText(await new ReadTool(ordinary).execute("ordinary", { path: "skill://hidden/item" }))).toContain("ambient skill");
+		await expect(new ReadTool(exact).execute("exact", { path: "skill://hidden/item" })).rejects.toThrow(/Unknown skill/);
+	});
+
+
 
 	it("returns error when no MCP manager is available", async () => {
 		const router = InternalUrlRouter.instance();
