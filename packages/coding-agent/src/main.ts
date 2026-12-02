@@ -5,7 +5,7 @@ import type { ThinkingLevel } from "@oh-my-pi/pi-agent-core/thinking";
 import type { ImageContent, Model } from "@oh-my-pi/pi-ai";
 import { getModelPricingStatus, modelsAreEqual, routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import type { ModelKind } from "@oh-my-pi/pi-catalog/types";
-import { ensureSqliteLockShim, errorMessage, isEnoent, isEnotdir } from "@oh-my-pi/pi-utils";
+import { ensureSqliteLockShim, errorMessage, isEnoent, isEnotdir, withTimeout } from "@oh-my-pi/pi-utils";
 import { bindAgentMesh } from "./irc/mesh";
 import {
 	APP_NAME,
@@ -57,6 +57,8 @@ import {
 	formatModelStringWithRouting,
 	getModelMatchPreferences,
 	modelSelectorProviderHint,
+	resolveAgentModelSelection,
+	resolveModelOverride,
 	resolveCliModel,
 	resolveConfiguredModelPatterns,
 	resolveModelRoleValue,
@@ -68,7 +70,7 @@ import {
 import { ModelsConfigFile } from "./config/models-config";
 import { serviceTierSettingToTier } from "./config/service-tier";
 import { all, combine, type ProtocolHost } from "./config/registry";
-import { Settings, settings } from "./config/settings";
+import { type GovernedSnapshot, Settings, settings } from "./config/settings";
 import { initializeWithSettings } from "./discovery";
 import {
 	clearPluginRootsAndCaches,
@@ -90,6 +92,14 @@ import {
 	type MarketplaceAutoUpdateOptions,
 } from "./extensibility/plugins/marketplace-auto-update";
 import type { MCPManager } from "./mcp";
+import { discoverAndLoadMCPTools } from "./mcp/loader";
+import { drainReleasedLocalMcpUnits } from "./mcp/host/local";
+import { cfgMcpEnableProjectConfig, cfgMcpStartupTimeoutMs } from "./mcp/settings";
+import { discoverAgents, getAgent, pinGovernedAgents } from "./task/discovery";
+import { createMCPProxyTools } from "./task/executor";
+import { isMCPToolName } from "./tools/builtin-names";
+import { normalizeExactToolNames, resolveExactMcpOrigins } from "./tools/exact-tool-scope";
+import { pinExactRoleMcpOrigins } from "./tools/exact-mcp-manager";
 import type { InteractiveMode } from "./modes/interactive-mode";
 import { offerForeignConfigMigration, pendingForeignConfigMigration } from "./modes/foreign-config-migration";
 import { formatSessionContinuationNotice } from "./modes/persistence-failure";
@@ -200,8 +210,8 @@ import {
 	cfgSessionWorktreeScope,
 } from "./session/settings";
 import { cfgDisabledProviders, cfgEnabledModels, cfgModelProviderOrder, cfgModelRoles } from "./config/model-settings";
-import { cfgTaskAgentIdleTtlMs, cfgTaskMaxRecursionDepth } from "./task/settings";
-import { canSpawnAtDepth } from "./task/types";
+import { cfgTaskAgentIdleTtlMs, cfgTaskMaxRecursionDepth, cfgTaskAgentModelOverrides, cfgTaskEnableEffort, cfgTaskIsolationEnabled } from "./task/settings";
+import { canSpawnAtDepth, type AgentDefinition } from "./task/types";
 import { cfgSkillsIncludeSkills } from "./extensibility/settings";
 import { cfgWorkspaceAdditionalDirectories } from "./session/context-settings";
 import { ensureTheme, getTerminalAppearance, initTheme, stopThemeWatcher } from "./ui/theme/service";
@@ -1328,7 +1338,7 @@ export async function createSessionManager(
 	if (sessionDir) return SessionManager.create(cwd, sessionDir);
 	// Auto-resume behaves like --continue (marking it, so the session's model/thinking are restored);
 	// an explicit startup goal starts fresh.
-	if (parsed.goal === undefined && cfgAutoResume.get(activeSettings)) {
+	if (parsed.agent === undefined && parsed.goal === undefined && cfgAutoResume.get(activeSettings)) {
 		const manager = await continueRecent();
 		if (manager.getEntries().length > 0) parsed.continue = true;
 		return manager;
@@ -1673,6 +1683,287 @@ export async function buildSessionOptions(
 	return options;
 }
 
+/** Bound on waiting for in-flight MCP servers before a governed root decides its tool origins. */
+const NATIVE_ROOT_MCP_ADMISSION_TIMEOUT_MS = 30_000;
+/** The native root's own view of its manager; the exact children it spawns seed theirs from it. */
+const NATIVE_ROOT_MCP_SCOPE = "native-root";
+
+/** A native root plus every exact role reachable through its spawn allowlists. */
+interface NativeRootAdmission {
+	agents: AgentDefinition[];
+	/** Governed settings captured in the same tick the root's role was resolved (before MCP admission and session creation). */
+	settingsSnapshot: GovernedSnapshot;
+}
+
+/**
+ * Launch inputs that would change what a native root's role resolves to or runs under. The
+ * native definition is the only authority for the root, so none of these is accepted with
+ * `--agent`, including `--config` (an extra settings file could override the role settings): the
+ * workspace and user configuration are the only settings sources of a governed root.
+ */
+export function rejectNativeRootOverrides(parsed: Args): void {
+	if (parsed.agent === undefined) return;
+	const requestedName = parsed.agent.trim();
+	if (!requestedName) throw new CliUsageError("--agent requires a non-empty name.");
+	const conflicts = [
+		parsed.model !== undefined || parsed.provider !== undefined || parsed.models !== undefined
+			? "--model/--provider/--models"
+			: undefined,
+		parsed.smol !== undefined || parsed.slow !== undefined || parsed.plan !== undefined
+			? "--smol/--slow/--plan"
+			: undefined,
+		parsed.prewalk === true ||
+		parsed.noPrewalk === true ||
+		parsed.prewalkInto !== undefined ||
+		parsed.planYolo === true ||
+		parsed.planYoloInto !== undefined ||
+		parsed.advisor === true
+			? "--prewalk/--plan-yolo/--advisor"
+			: undefined,
+		parsed.thinking !== undefined ? "--thinking" : undefined,
+		parsed.serviceTier !== undefined ? "--service-tier" : undefined,
+		parsed.preset !== undefined ? "--preset" : undefined,
+		parsed.approvalMode !== undefined || parsed.autoApprove === true ? "--approval-mode/--auto-approve/--yolo" : undefined,
+		parsed.providerSessionId !== undefined || parsed.providerPromptCacheKey !== undefined
+			? "--provider-session-id/--prompt-cache-key" : undefined,
+		// Extra settings files can override modelRoles, task.agentModelOverrides, maxRecursionDepth, async and
+		// retry fallback chains. The workspace and user configuration still load normally.
+		parsed.config !== undefined && parsed.config.length > 0 ? "--config" : undefined,
+		parsed.profile !== undefined || parsed.alias !== undefined ? "--profile/--alias" : undefined,
+		parsed.apiKey !== undefined ? "--api-key" : undefined,
+		parsed.systemPrompt !== undefined ||
+		parsed.systemPromptTemplate !== undefined ||
+		parsed.appendSystemPrompt !== undefined
+			? "--system-prompt/--system-prompt-template/--append-system-prompt"
+			: undefined,
+		parsed.tools !== undefined || parsed.noTools === true ? "--tools/--no-tools" : undefined,
+		// A restored session would contribute its own model/thinking state ahead of the role's.
+		parsed.continue === true ||
+		parsed.resume !== undefined ||
+		parsed.restore === true ||
+		parsed.fork !== undefined ||
+		parsed.fromClaude === true ||
+		parsed.fromCodex === true ||
+		parsed.sessionDir !== undefined || parsed.join !== undefined
+			? "--continue/--resume/--restore/--session/--fork/--from-claude/--from-codex"
+			: undefined,
+		// A goal objective starts a goal loop; a native root runs its role's task without the goal tool.
+		parsed.goal !== undefined ? "--goal" : undefined,
+	].filter((value): value is string => value !== undefined);
+	if (conflicts.length > 0) {
+		throw new CliUsageError(`--agent ${requestedName} cannot be combined with ${conflicts.join(", ")}.`);
+	}
+}
+
+/** Whether `pattern` ends in an explicit `:<thinking>` suffix (the only effort source of a native root). */
+function hasExplicitThinkingSuffix(pattern: string): boolean {
+	const suffix = pattern.slice(pattern.lastIndexOf(":") + 1);
+	return pattern.includes(":") && parseConfiguredThinkingLevel(suffix) !== undefined;
+}
+
+/**
+ * Apply a discovered native agent definition to the root session. This deliberately
+ * accepts no role-affecting CLI overrides: the native definition is the authority
+ * for its prompt, model role (and that role's thinking suffix), tool ceiling, and
+ * spawn allowlist. Only a `toolScope: exact` root is admitted, and so is every role it can
+ * reach through its spawn allowlists: a non-exact or tool-less child would inherit every
+ * connected MCP tool instead of a verified subset.
+ */
+export async function applyNativeRootAgent(
+	parsed: Args,
+	options: CreateAgentSessionOptions,
+	settings: Settings,
+): Promise<NativeRootAdmission | undefined> {
+	const requestedName = parsed.agent?.trim();
+	if (!requestedName) return undefined;
+	rejectNativeRootOverrides(parsed);
+
+	const discovery = await discoverAgents(options.cwd ?? getProjectDir());
+	const agent = getAgent(discovery.agents, requestedName);
+	if (!agent) {
+		const available = discovery.agents.map(candidate => candidate.name).join(", ") || "none";
+		throw new CliUsageError(`Unknown native agent "${requestedName}". Available: ${available}.`);
+	}
+	if (!agent.tools?.length) {
+		throw new CliUsageError(`Native agent "${requestedName}" must declare an explicit non-empty tools list.`);
+	}
+	if (agent.toolScope !== "exact") {
+		throw new CliUsageError(`Native agent "${requestedName}" must declare toolScope: exact.`);
+	}
+	if (agent.thinkingLevel !== undefined) {
+		throw new CliUsageError(
+			`Native agent "${requestedName}" declares a thinking level; a native root takes its effort only from its model role (provider/model:<thinking>).`,
+		);
+	}
+
+	const modelSelection = resolveAgentModelSelection({
+		settingsOverride: cfgTaskAgentModelOverrides.get(settings)[agent.name],
+		agentModel: agent.model,
+		settings,
+		fallbackModelPattern: settings.getModelRole("default"),
+	});
+	if (modelSelection.patterns.length === 0) {
+		throw new CliUsageError(`Native agent "${requestedName}" has no resolvable model or model role.`);
+	}
+	// Per-call overrides that would bypass the admitted role: a caller-chosen child effort, and isolated
+	// worktree execution (a different workspace than the one admitted).
+	if (cfgTaskEnableEffort.get(settings)) {
+		throw new CliUsageError(
+			`Native agent "${requestedName}" cannot run with task.enableEffort: children take their effort only from their role.`,
+		);
+	}
+	if (cfgTaskIsolationEnabled.get(settings)) {
+		throw new CliUsageError(
+			`Native agent "${requestedName}" cannot run with task.isolation.enabled: children run in the admitted workspace.`,
+		);
+	}
+	const unscoped = modelSelection.patterns.filter(pattern => !hasExplicitThinkingSuffix(pattern));
+	if (unscoped.length > 0) {
+		throw new CliUsageError(
+			`Native agent "${requestedName}" resolves to ${unscoped.join(", ")} without an explicit ":<thinking>" suffix; a native root takes its effort only from its model role (provider/model:<thinking>).`,
+		);
+	}
+
+	// Captured synchronously with the role resolution above: the frozen role map must be the one the root resolved.
+	const settingsSnapshot = settings.snapshotGoverned(modelSelection.role ? [modelSelection.role] : []);
+
+	// Generic startup may have resolved prewalk before the admission snapshot, across
+	// asynchronous discovery. Recompute its selectors in the snapshot's tick so
+	// a role or prewalk setting changed during startup cannot select a stale target.
+	options.prewalk = undefined;
+	options.deferredPrewalk = undefined;
+	if (cfgPrewalkEnabled.get(settings)) {
+		const target = cfgPrewalkInto.get(settings);
+		const selector = target.trim() === "default" ? expandRoleAlias(target, settings) : target;
+		const patterns = resolveConfiguredModelPatterns(selector, settings);
+		options.deferredPrewalk = { target, patterns: patterns.length > 0 ? patterns : [selector] };
+	}
+
+	// Every role the root can reach must itself be an exact, explicitly tooled role.
+	const reachable = new Map<string, AgentDefinition>();
+	const pending = [agent];
+	for (let current = pending.pop(); current; current = pending.pop()) {
+		if (reachable.has(current.name)) continue;
+		reachable.set(current.name, current);
+		if (current.thinkingLevel !== undefined) {
+			throw new CliUsageError(`Native agent "${current.name}" must take thinking from its model role.`);
+		}
+		normalizeExactToolNames(current.tools, current.name);
+		const selection = resolveAgentModelSelection({
+			settingsOverride: cfgTaskAgentModelOverrides.get(settings)[current.name],
+			agentModel: current.model,
+			settings,
+			fallbackModelPattern: settings.getModelRole("default"),
+		});
+		if (selection.patterns.length === 0 || selection.patterns.some(pattern => !hasExplicitThinkingSuffix(pattern))) {
+			throw new CliUsageError(`Native agent "${current.name}" must resolve a model with an explicit thinking suffix.`);
+		}
+		if (current.spawns === "*") throw new CliUsageError(`Native agent "${current.name}" cannot declare wildcard spawns.`);
+		const spawnNames = current.spawns ?? [];
+		for (const name of spawnNames) {
+			const child = getAgent(discovery.agents, name);
+			if (!child) {
+				throw new CliUsageError(
+					`Native agent "${current.name}" may spawn "${name}", which is not a discovered agent.`,
+				);
+			}
+			if (child.toolScope !== "exact" || !child.tools?.length) {
+				throw new CliUsageError(
+					`Native agent "${current.name}" may spawn "${child.name}", which must declare toolScope: exact with an explicit non-empty tools list.`,
+				);
+			}
+			pending.push(child);
+		}
+	}
+
+	const exactToolNames = normalizeExactToolNames(agent.tools, agent.name);
+	options.model = undefined;
+	options.modelPattern = modelSelection.patterns;
+	options.modelPatternFallbackRole = modelSelection.role;
+	options.modelPatternParentFallback = undefined;
+	options.modelPatternDefaultFallbackChain = undefined;
+	options.disableModelFallback = true;
+	options.disableServerSideFallback = true;
+	// The role's `:thinking` suffix is the only effort source. Anything the generic
+	// startup path derived (scoped-model seed, default role, CLI) is unrelated to it
+	// and must not outrank it in the session's thinking-level precedence.
+	options.thinkingLevel = undefined;
+	options.scopedModels = undefined;
+	options.toolNames = exactToolNames;
+	options.toolScope = { names: exactToolNames, mcpOrigins: {} };
+	options.requireYieldTool = true;
+	options.systemPrompt = defaultPrompt => [...defaultPrompt, agent.systemPrompt];
+	options.spawns = agent.spawns === "*" ? "*" : (agent.spawns ?? []).join(",");
+	options.agentDisplayName = agent.name;
+	options.agentName = agent.name;
+	options.lockSessionState = true;
+	// The model must not be able to ask the human to rewrite settings (`cfg://`): launch-time settings are frozen.
+	options.settingsApproval = false;
+	return { agents: [...reachable.values()], settingsSnapshot };
+}
+
+/**
+ * Connect the workspace's MCP servers for a governed native root BEFORE its exact session
+ * exists, mirroring the verified-proxy handoff of `task/executor.ts`: origins come from
+ * the connected manager's own tools, only proxies matching both the declared canonical
+ * name and its raw server/tool origin become the root's custom tools, and the manager is
+ * handed to the session so exact children inherit it instead of discovering MCP.
+ *
+ * A declared MCP name that is missing or ambiguous (for the root or any role reachable
+ * through its spawn allowlists) fails here, before any model invocation. The returned
+ * manager is owned by the session (disconnected on dispose); a failure disconnects it.
+ */
+async function admitNativeRootMcp(
+	root: NativeRootAdmission,
+	options: CreateAgentSessionOptions,
+	settings: Settings,
+	authStorage: AuthStorage,
+): Promise<MCPManager | undefined> {
+	const scope = options.toolScope;
+	if (!scope) return undefined;
+	const rolesNeedingMcp = root.agents.filter(role =>
+		normalizeExactToolNames(role.tools, role.name).some(name => isMCPToolName(name)),
+	);
+	if (rolesNeedingMcp.length === 0) return undefined;
+
+	const { manager } = await discoverAndLoadMCPTools(options.cwd ?? getProjectDir(), {
+		startupTimeoutMs: cfgMcpStartupTimeoutMs.get(settings),
+		enableProjectConfig: cfgMcpEnableProjectConfig.get(settings),
+		filterExa: true,
+		filterBrowser: false,
+		authStorage,
+	});
+	try {
+		// Servers still handshaking after the startup window must be settled before origins are decided.
+		await manager.waitForStartup(NATIVE_ROOT_MCP_ADMISSION_TIMEOUT_MS);
+		const managerTools = manager.getTools();
+		const originsByRole = new Map(root.agents.map(role => [
+			role.name, resolveExactMcpOrigins(normalizeExactToolNames(role.tools, role.name), managerTools),
+		] as const));
+		pinExactRoleMcpOrigins(manager, originsByRole);
+		const mcpOrigins = resolveExactMcpOrigins(scope.names, managerTools);
+		// The root mints its proxies from its own view of the manager; children seed theirs from it.
+		manager.openToolScope(NATIVE_ROOT_MCP_SCOPE);
+		const proxies = createMCPProxyTools(manager, NATIVE_ROOT_MCP_SCOPE).filter(tool => {
+			const origin = mcpOrigins[tool.name];
+			return (
+				origin !== undefined && origin.serverName === tool.mcpServerName && origin.toolName === tool.mcpToolName
+			);
+		});
+		options.toolScope = { names: scope.names, mcpOrigins };
+		options.mcpManager = manager;
+		options.ownsMcpManager = true;
+		options.mcpToolScope = NATIVE_ROOT_MCP_SCOPE;
+		options.customTools = proxies.length > 0 ? proxies : undefined;
+		return manager;
+	} catch (error) {
+		await manager.disconnectAll().catch(disconnectError => {
+			logger.warn("Native root MCP manager disconnect failed", { error: String(disconnectError) });
+		});
+		throw error;
+	}
+}
+
 export interface RunRootCommandDependencies {
 	createAgentSession?: typeof createAgentSession;
 	discoverAuthStorage?: typeof discoverAuthStorage;
@@ -1698,9 +1989,12 @@ export async function runRootCommand(
 ): Promise<void> {
 	logger.startTiming();
 	startStartupWatchdog();
+	let startupSession: AgentSession | undefined;
+	let startupMcpManager: MCPManager | undefined;
 	try {
 		// Non-prepaint commands still need a default theme; an existing Composer already initialized one.
 		logger.time("initTheme:initial", ensureTheme);
+		rejectNativeRootOverrides(parsedArgs);
 
 		try {
 			await logger.time("applyStartupCwd", applyStartupCwd, parsedArgs);
@@ -2186,6 +2480,8 @@ export async function runRootCommand(
 			return result;
 		};
 
+		if (mode === "acp" && parsedArgs.agent !== undefined) throw new CliUsageError("--agent is not supported in ACP mode.");
+
 		if (mode === "acp") {
 			// Per-session factories settle pending invalid flag values, since any extension may own the flag.
 			// With no extension able to load, fail the launch now instead of every `session/new`.
@@ -2232,6 +2528,7 @@ export async function runRootCommand(
 		// carry extension flags, `--tools` must validate extension tools, or a restored transcript needs renderers.
 		const deferStartupSafeExtensions =
 			isInteractive &&
+			parsedArgs.agent === undefined &&
 			parsedArgs.unrecognizedFlags.length === 0 &&
 			!parsedArgs.tools?.length &&
 			!(parsedArgs.continue || parsedArgs.resume || parsedArgs.fork || parsedArgs.restore || foreignSource);
@@ -2247,6 +2544,7 @@ export async function runRootCommand(
 			},
 		};
 		const initialArgs = applyExtensionFlags(extensionFlagSink, rawArgs) ?? parsedArgs;
+		rejectNativeRootOverrides(initialArgs);
 		normalizeContinueSessionArgs(initialArgs, rawArgs);
 		await exitOnSessionResolutionError(() => validateSessionPersistenceArgs(initialArgs));
 		if (parsedArgs.trustedExtensions?.length) assertTrustedExtensionsLoaded(extensionsResult.errors);
@@ -2257,6 +2555,7 @@ export async function runRootCommand(
 		const unknownFlags = reportUnrecognizedFlags(initialArgs);
 		if (invalidValues || unknownFlags) process.exit(2);
 		rejectNoUiWithoutRpc(parsedArgs);
+		const nativeRoot = await applyNativeRootAgent(initialArgs, sessionOptions, settingsInstance);
 		validateRestorePrompt(initialArgs);
 		if (initialArgs.goal !== undefined) {
 			validateGoalStartup(
@@ -2330,7 +2629,10 @@ export async function runRootCommand(
 		const startupContext = {
 			eventBus,
 			subagentEventBus,
-			preloadedExtensions: extensionsResult,
+			...(nativeRoot
+				? { preloadedPreparedExtensions: extensionsResult.preparedExtensions,
+					preloadedExtensionFlagValues: extensionsResult.runtime.flagValues }
+				: { preloadedExtensions: extensionsResult }),
 			deferredExtensionPaths: extensionsResult.deferredPaths,
 			deferRetryFallbackValidation: true,
 			deferInteractiveStartupWork: isInteractive,
@@ -2339,12 +2641,25 @@ export async function runRootCommand(
 				deps.createAgentSession === undefined &&
 				!(cfgPlanEnabled.get(settingsInstance) && cfgPlanDefaultOnStartup.get(settingsInstance)),
 		};
+		const unpinAgents = nativeRoot ? pinGovernedAgents(nativeRoot.agents) : undefined;
+		let nativeRootMcp: MCPManager | undefined;
+		try {
+			nativeRootMcp = nativeRoot
+				? await admitNativeRootMcp(nativeRoot, sessionOptions, settingsInstance, authStorage)
+				: undefined;
+			startupMcpManager = nativeRootMcp;
+		} catch (error) {
+			unpinAgents?.();
+			throw error;
+		}
 		const createStartupSession = () =>
 			createSession({ ...sessionOptions, ...startupContext, hydrateStartupModelCaches: hydrateLaunchModelCaches });
 		let createdSession: CreateAgentSessionResult;
 		try {
 			createdSession = await createStartupSession();
 		} catch (error) {
+			unpinAgents?.();
+			await nativeRootMcp?.disconnectAll().catch(error => logger.warn("Native root MCP disconnect failed", { error: String(error) }));
 			if (!isInteractive || !autoResumed || !sessionManager || !(error instanceof SessionModelRestoreError)) {
 				if (isRpcMode(mode) && error instanceof SessionModelRestoreError) {
 					await writeRpcModelRestoreNotice(error.message);
@@ -2376,6 +2691,35 @@ export async function runRootCommand(
 			hydrateDeferredModelCaches,
 			startDeferredInteractiveWork,
 		} = createdSession;
+		startupSession = session;
+		if (unpinAgents) session.addDisposer(unpinAgents);
+		if (nativeRoot) {
+			try {
+				settingsInstance.freezeGoverned(nativeRoot.settingsSnapshot);
+				await hydrateLaunchModelCaches();
+				const catalog = { getAvailable: () => modelRegistry.getAll() };
+				for (const role of nativeRoot.agents) {
+					const selection = resolveAgentModelSelection({
+						settingsOverride: cfgTaskAgentModelOverrides.get(settingsInstance)[role.name],
+						agentModel: role.model,
+						settings: settingsInstance,
+						fallbackModelPattern: settingsInstance.getModelRole("default"),
+					});
+					if (!resolveModelOverride(selection.patterns, catalog, settingsInstance).model) {
+						throw new CliUsageError(`Native agent "${role.name}" did not resolve to a registered model.`);
+					}
+				}
+				if (!session.model) throw new CliUsageError(`Native agent "${initialArgs.agent}" did not resolve to an available model.`);
+			} catch (error) {
+				// Admission has not completed: close the root-owned manager before
+				// unwinding, even if session disposal cannot reach its SDK disposer.
+				await nativeRootMcp?.disconnectAll().catch(disconnectError =>
+					logger.warn("Native root MCP disconnect failed", { error: String(disconnectError) }),
+				);
+				await session.dispose();
+				throw error;
+			}
+		}
 		// Long-lived hosts join the agent mesh; an RPC client (e.g. a web UI) stands in for the user.
 		if (isInteractive || isRpcMode(mode)) {
 			session.addDisposer(bindAgentMesh(sessionOptions.cwd ?? getProjectDir(), settingsInstance, session));
@@ -2421,7 +2765,7 @@ export async function runRootCommand(
 			modelRegistry,
 			settings: settingsInstance,
 			enableLsp: sessionOptions.enableLsp ?? true,
-			mcpManager,
+			mcpManager: nativeRootMcp ?? mcpManager,
 			eventBus,
 			subagentEventBus,
 		};
@@ -2442,7 +2786,7 @@ export async function runRootCommand(
 
 		const configuredScope = parsedArgs.models ?? cfgEnabledModels.get(settingsInstance);
 		// Extension providers registered inside createSession: pick their models up before the first frame (#6694).
-		if (configuredScope.length > 0) {
+		if (!nativeRoot && configuredScope.length > 0) {
 			const rebuilt = await logger.time(
 				"rebuildScopedModels",
 				rebuildScopedModels,
@@ -2472,7 +2816,7 @@ export async function runRootCommand(
 				session.startHintCompression();
 				session.validateRetryFallbackChains();
 				// Discovered configured models join the scope once the tracked background refresh settles (#9220).
-				if (configuredScope.length > 0) {
+				if (!nativeRoot && configuredScope.length > 0) {
 					rebuildScopedModelsInBackground(session, parsedArgs, modelRegistry, settingsInstance);
 				}
 				void startBackgroundModelDiscovery?.();
@@ -2497,9 +2841,10 @@ export async function runRootCommand(
 			}
 		};
 		session.setScopedModelsRefresher(async () => {
+			if (nativeRoot) return;
 			await rebuildScopedModels(session, parsedArgs, modelRegistry, settingsInstance);
 		});
-		watchScopedModelSettings(session, parsedArgs, modelRegistry, settingsInstance);
+		if (!nativeRoot) watchScopedModelSettings(session, parsedArgs, modelRegistry, settingsInstance);
 
 		if (modelFallbackMessage) {
 			notifs.push({ kind: "warn", message: modelFallbackMessage });
@@ -2638,6 +2983,15 @@ export async function runRootCommand(
 			await postmortem.quit(exitCode);
 		}
 	} catch (error) {
+		if (startupSession) await disposeSessionQuietly(startupSession);
+		await startupMcpManager?.disconnectAll().catch(disconnectError =>
+			logger.warn("Native root MCP disconnect failed", { error: String(disconnectError) }),
+		);
+		if (startupMcpManager) {
+			await withTimeout(drainReleasedLocalMcpUnits(), 3_000, "Timed out draining released MCP units").catch(error =>
+				logger.warn("Native root MCP drain failed", { error: String(error) }),
+			);
+		}
 		stopPendingStartupComposer();
 		stopStartupWatchdog();
 		throw error;

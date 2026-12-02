@@ -117,6 +117,17 @@ async function loadAgentsFromDir(
 	return { dir, agents };
 }
 
+/** Launch-time definitions for the governed native root and its reachable roles. */
+let pinnedAgents: ReadonlyMap<string, AgentDefinition> | undefined;
+
+export function pinGovernedAgents(agents: readonly AgentDefinition[]): () => void {
+	const pinned = new Map(agents.map(agent => [agent.name, structuredClone(agent)] as const));
+	pinnedAgents = pinned;
+	return () => {
+		if (pinnedAgents === pinned) pinnedAgents = undefined;
+	};
+}
+
 /**
  * Discover agents from filesystem and merge with bundled agents.
  * Precedence (highest wins): project `.omp/agents`, user `.omp/agents`,
@@ -190,7 +201,10 @@ export async function discoverAgents(
 	});
 
 	return {
-		agents: [...loadedAgents, ...bundledAgents],
+		agents: pinnedAgents
+			? [...[...pinnedAgents.values()].map(agent => structuredClone(agent)),
+				...[...loadedAgents, ...bundledAgents].filter(agent => !pinnedAgents?.has(agent.name))]
+			: [...loadedAgents, ...bundledAgents],
 		projectAgentsDir: project?.path ?? null,
 		searchedDirs: directories.map(entry => entry.dir),
 	};
