@@ -67,7 +67,10 @@ describe("runSubprocess per-agent prewalk", () => {
 	it("keeps governed exact children on their role while ordinary exact children prewalk", async () => {
 		for (const locked of [false, true]) {
 			const settings = withSmol(s => cfgTaskAgentPrewalk.set(s, { task: "on" }));
-			if (locked) settings.freezeGoverned(settings.snapshotGoverned());
+			if (locked) {
+				settings.freezeGoverned(settings.snapshotGoverned());
+				settings.bindGovernedModels(new Map([["task", primary]]));
+			}
 			const { result, forwarded } = await spawn(
 				{ toolScope: "exact", tools: ["read", "yield"], prewalk: T }, settings,
 			);
@@ -347,7 +350,10 @@ describe("runSubprocess task.agentPrewalkAuto", () => {
 			...(options.unconditional ? { "task.agentPrewalk": options.unconditional } : {}),
 			...(options.noJudge ? { "models.noJudge": true } : {}),
 		});
-		if (options.governed) settings.freezeGoverned(settings.snapshotGoverned());
+		if (options.governed) {
+			settings.freezeGoverned(settings.snapshotGoverned());
+			settings.bindGovernedModels(new Map([["task", primary]]));
+		}
 		const fake = yieldingSession(["read", "todo", "yield"]);
 		// `description` suppresses the tiny-model label pass, which would issue a request this stub refuses.
 		return spawnWith(

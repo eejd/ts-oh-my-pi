@@ -1905,6 +1905,35 @@ export async function applyNativeRootAgent(
 	return { agents: [...reachable.values()], settingsSnapshot };
 }
 
+/** Resolve and bind concrete models once; ambiguous bare ids cannot choose a provider implicitly. */
+export function resolveNativeRootModels(
+	agents: readonly AgentDefinition[],
+	settings: Settings,
+	registry: Pick<ModelRegistry, "getAll">,
+): Map<string, { provider: string; id: string }> {
+	const models = registry.getAll();
+	const catalog = { getAvailable: () => models };
+	const identities = new Map<string, { provider: string; id: string }>();
+	for (const role of agents) {
+		const selection = resolveAgentModelSelection({
+			settingsOverride: cfgTaskAgentModelOverrides.get(settings)[role.name],
+			agentModel: role.model,
+			settings,
+			fallbackModelPattern: settings.getModelRole("default"),
+		});
+		const model = resolveModelOverride(selection.patterns, catalog, settings).model;
+		if (!model) throw new CliUsageError(`Native agent "${role.name}" did not resolve to a registered model.`);
+		const explicitlyQualified = selection.patterns.some(pattern =>
+			pattern === `${model.provider}/${model.id}` || pattern.startsWith(`${model.provider}/${model.id}:`),
+		);
+		if (!explicitlyQualified && models.some(candidate => candidate.id === model.id && candidate.provider !== model.provider)) {
+			throw new CliUsageError(`Native agent "${role.name}" has an ambiguous model selector; specify provider/model.`);
+		}
+		identities.set(role.name, { provider: model.provider, id: model.id });
+	}
+	return identities;
+}
+
 /**
  * Connect the workspace's MCP servers for a governed native root BEFORE its exact session
  * exists, mirroring the verified-proxy handoff of `task/executor.ts`: origins come from
@@ -2700,19 +2729,13 @@ export async function runRootCommand(
 			try {
 				settingsInstance.freezeGoverned(nativeRoot.settingsSnapshot);
 				await hydrateLaunchModelCaches();
-				const catalog = { getAvailable: () => modelRegistry.getAll() };
-				for (const role of nativeRoot.agents) {
-					const selection = resolveAgentModelSelection({
-						settingsOverride: cfgTaskAgentModelOverrides.get(settingsInstance)[role.name],
-						agentModel: role.model,
-						settings: settingsInstance,
-						fallbackModelPattern: settingsInstance.getModelRole("default"),
-					});
-					if (!resolveModelOverride(selection.patterns, catalog, settingsInstance).model) {
-						throw new CliUsageError(`Native agent "${role.name}" did not resolve to a registered model.`);
-					}
-				}
+				const identities = resolveNativeRootModels(nativeRoot.agents, settingsInstance, modelRegistry);
+				settingsInstance.bindGovernedModels(identities);
 				if (!session.model) throw new CliUsageError(`Native agent "${initialArgs.agent}" did not resolve to an available model.`);
+				const rootIdentity = identities.get(initialArgs.agent!.trim());
+				if (!rootIdentity || session.model.provider !== rootIdentity.provider || session.model.id !== rootIdentity.id) {
+					throw new CliUsageError("Native root did not start on its admitted concrete model.");
+				}
 			} catch (error) {
 				// Admission has not completed: close the root-owned manager before
 				// unwinding, even if session disposal cannot reach its SDK disposer.

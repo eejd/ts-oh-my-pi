@@ -5001,7 +5001,8 @@ function createWarmSubagentReviver(capture: WarmReviveCapture): AgentReviver {
  * read from `options.settings`; a call without settings runs here.
  */
 export async function runSubprocess(options: ExecutorOptions): Promise<SingleResult> {
-	const pool = isMainThread() && options.settings && options.agent.toolScope !== "exact"
+	// Governed identities live in the frozen settings hierarchy and must never cross a worker boundary.
+	const pool = isMainThread() && options.settings && !options.settings.governedFrozen && options.agent.toolScope !== "exact"
 		? subagentWorkerPool(options.settings) : undefined;
 	return pool ? runSubprocessPlaced(pool, options, runSubprocessOnThisThread) : runSubprocessOnThisThread(options);
 }
@@ -5333,6 +5334,12 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			}
 			if (settings.governedFrozen && !model) {
 				throw new Error("The governed child role's admitted model is unavailable.");
+			}
+			if (settings.governedFrozen) {
+				const admitted = settings.governedModel(agent.name);
+				if (!admitted || !model || model.provider !== admitted.provider || model.id !== admitted.id) {
+					throw new Error(`The governed child "${agent.name}" no longer resolves to its admitted model.`);
+				}
 			}
 			if (options.perCallModelGrants && !model) {
 				throw new PerCallModelError(

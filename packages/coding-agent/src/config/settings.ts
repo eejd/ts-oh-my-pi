@@ -908,6 +908,7 @@ export class Settings {
 	#childForwarders = new Set<SettingChangeListener>();
 	/** Instance this overlay reads through to ({@link overlay}); overlays never persist or write back. */
 	#parent: Settings | undefined;
+	#governedModels?: ReadonlyMap<string, Readonly<{ provider: string; id: string }>>;
 	/** A subagent-derived view inherits its parent's grant authority; host-created overlays do not. */
 	#derived = false;
 	/** Parent {@link revision} `#merged` was last built from; any other parent revision re-merges. */
@@ -1379,6 +1380,20 @@ export class Settings {
 	get governedFrozen(): boolean {
 		return this.#frozen !== undefined || (this.#parent?.governedFrozen ?? false);
 	}
+	/** Install concrete role identities once, after admission has resolved the registry. */
+	bindGovernedModels(models: ReadonlyMap<string, Readonly<{ provider: string; id: string }>>): void {
+		if (!this.governedFrozen || this.#parent || this.#governedModels) {
+			throw new Error("Governed model identities may only be bound once to a frozen root.");
+		}
+		this.#governedModels = new Map(
+			[...models].map(([name, model]) => [name, Object.freeze({ provider: model.provider, id: model.id })]),
+		);
+	}
+
+	governedModel(name: string): Readonly<{ provider: string; id: string }> | undefined {
+		return this.#governedModels?.get(name) ?? this.#parent?.governedModel(name);
+	}
+
 
 	#assertNotFrozen(setting: AnySetting): void {
 		const frozen = this.#frozen;

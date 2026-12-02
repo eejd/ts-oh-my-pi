@@ -7,7 +7,7 @@ import { parseArgs } from "@oh-my-pi/pi-coding-agent/cli/args";
 import { Settings, SettingsFrozenError } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { cfgEnabledModels, cfgModelRoles } from "@oh-my-pi/pi-coding-agent/config/model-settings";
-import { applyNativeRootAgent, rejectNativeRootOverrides } from "@oh-my-pi/pi-coding-agent/main";
+import { applyNativeRootAgent, rejectNativeRootOverrides, resolveNativeRootModels } from "@oh-my-pi/pi-coding-agent/main";
 import { createAgentSession, discoverAuthStorage } from "@oh-my-pi/pi-coding-agent/sdk";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { discoverAgents, pinGovernedAgents } from "@oh-my-pi/pi-coding-agent/task/discovery";
@@ -22,6 +22,17 @@ import { cfgMnemopiLlmModel, cfgMnemopiEmbeddingModel } from "@oh-my-pi/pi-codin
 import { cfgTemperature, cfgTopP, cfgTopK, cfgMinP, cfgPresencePenalty, cfgRepetitionPenalty } from "@oh-my-pi/pi-coding-agent/session/settings";
 
 describe("governed native roots", () => {
+	it("requires an explicit provider for duplicate model ids and pins a qualified role", () => {
+		const model = getBundledModel("openai", "gpt-4o-mini")!;
+		const duplicate = { ...model, provider: "other-provider" };
+		const registry = { getAll: () => [model, duplicate] } as Pick<ModelRegistry, "getAll">;
+		const role = { name: "worker", description: "", systemPrompt: "", source: "bundled", model: [model.id + ":high"] } as const;
+		expect(() => resolveNativeRootModels([role as never], Settings.isolated(), registry)).toThrow(/ambiguous/);
+		const qualified = { ...role, model: [`${model.provider}/${model.id}:high`] };
+		expect(resolveNativeRootModels([qualified as never], Settings.isolated(), registry).get("worker"))
+			.toEqual({ provider: model.provider, id: model.id });
+	});
+
 	it.each(["ratchet", "omfg", "add-dir", "remove-dir", "computer", "skills"])(
 		"blocks governed authority-changing command %s",
 		command => expect(isGovernedBuiltinBlocked(command, "install example")).toBe(true),
@@ -31,7 +42,7 @@ describe("governed native roots", () => {
 		[cfgSpotlightModel, "p/model"], [cfgMnemopiLlmModel, "p/model"],
 		[cfgMnemopiEmbeddingModel, "p/model"], [cfgTemperature, 0.5], [cfgTopP, 0.5],
 		[cfgTopK, 20], [cfgMinP, 0.1], [cfgPresencePenalty, 0.5], [cfgRepetitionPenalty, 1.1],
-	])("freezes governed inference setting $id while ordinary settings change", (setting, value) => {
+	] as unknown as Array<[typeof cfgTemperature, number]>)("freezes governed inference setting $id while ordinary settings change", (setting, value) => {
 		const ordinary = Settings.isolated();
 		const governed = Settings.isolated();
 		governed.freezeGoverned(governed.snapshotGoverned());
@@ -63,14 +74,14 @@ describe("governed native roots", () => {
 		expect(() => rejectNativeRootOverrides(parseArgs(["--agent", "manager", "--no-session"]))).not.toThrow();
 		expect(() => rejectNativeRootOverrides(parseArgs(["--agent", ""]))).toThrow();
 	});
-	it.each([["--external-thinking"], ["--hook", "x"], ["--plugin-dir", "x"]])(
-		"rejects governed CLI input %s while ordinary launch accepts it",
-		(...option) => {
-			const args = option.filter((part): part is string => part !== undefined);
-			expect(() => rejectNativeRootOverrides(parseArgs(args))).not.toThrow();
-			expect(() => rejectNativeRootOverrides(parseArgs(["--agent", "manager", ...args]))).toThrow();
-		},
-	);
+	it.each([
+		{ args: ["--external-thinking"] },
+		{ args: ["--hook", "x"] },
+		{ args: ["--plugin-dir", "x"] },
+	])("rejects governed CLI input $args while ordinary launch accepts it", ({ args }) => {
+		expect(() => rejectNativeRootOverrides(parseArgs([...args]))).not.toThrow();
+		expect(() => rejectNativeRootOverrides(parseArgs(["--agent", "manager", ...args]))).toThrow();
+	});
 
 	it("refuses session, model and new mode commands before dispatch", async () => {
 		const errors: string[] = [];

@@ -31,7 +31,9 @@ import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-sessi
 import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
 import { cfgCompaction } from "@oh-my-pi/pi-coding-agent/session/context-settings";
 import { cfgTierAnthropic, cfgTierGoogle, cfgTierOpenai } from "@oh-my-pi/pi-coding-agent/session/settings";
+import { pinGovernedAgents } from "@oh-my-pi/pi-coding-agent/task/discovery";
 import { type ExecutorOptions, runSubprocess } from "@oh-my-pi/pi-coding-agent/task/executor";
+import { SubagentWorkerPool, setSubagentWorkerPoolForTests } from "@oh-my-pi/pi-coding-agent/thread/subagent-worker";
 import { createPersistedSubagentReviverFactory } from "@oh-my-pi/pi-coding-agent/task/persisted-revive";
 import { spawnRootSessionId } from "@oh-my-pi/pi-coding-agent/task/root-session";
 import { __resetDirsFromEnvForTests, removeSyncWithRetries, removeWithRetries, setAgentDir } from "@oh-my-pi/pi-utils";
@@ -70,6 +72,24 @@ function preloaded(extensionPath: string, toolPath: string) {
 }
 
 describe("runSubprocess parent-discovery pass-through (issue #2190)", () => {
+	it("keeps governed children on-thread even with a worker pool enabled", async () => {
+		const pool = new SubagentWorkerPool({ maxWorkers: () => 1 });
+		const place = vi.spyOn(pool, "place").mockImplementation(() => { throw new Error("pool selected"); });
+		setSubagentWorkerPoolForTests(pool);
+		try {
+			await expect(runSubprocess(executorOptions({ settings: Settings.isolated() }))).rejects.toThrow("pool selected");
+			const settings = Settings.isolated();
+			settings.freezeGoverned(settings.snapshotGoverned());
+			settings.bindGovernedModels(new Map([["task", sonnet()]]));
+			const { result } = await spawnWith({ settings, agent: { ...taskAgent, model: [selectorOf(sonnet())] }, modelRegistry: fakeModelRegistry(sonnet()) });
+			expect(result.exitCode).toBe(0);
+			expect(place).toHaveBeenCalledTimes(1);
+		} finally {
+			setSubagentWorkerPoolForTests(undefined);
+			await pool.dispose();
+		}
+	});
+
 	it("forwards rules, extension policy, preloaded sources, and the credential resolver by identity", async () => {
 		const rules: Rule[] = [{ name: "rule-a" } as unknown as Rule];
 		const sources = preloaded("/abs/parent/.omp/extensions/foo.ts", "tools/x.ts");
@@ -400,10 +420,31 @@ describe("runSubprocess per-agent service-tier overrides", () => {
 		expect(childTiers(forwarded)).toEqual({ openai: "scale" });
 	});
 
+	it("refuses a governed child whose concrete provider changed while ordinary resolution is live", async () => {
+		const admitted = sonnet();
+		const drifted = { ...admitted, provider: "different-provider" };
+		const agent = scout(selectorOf(admitted));
+		const unpin = pinGovernedAgents([agent]);
+		try {
+			const governed = Settings.isolated();
+			governed.freezeGoverned(governed.snapshotGoverned());
+			governed.bindGovernedModels(new Map([[agent.name, admitted]]));
+			const ordinary = await spawnWith({ agent, modelOverride: [selectorOf(drifted)], modelRegistry: fakeModelRegistry(drifted) });
+			expect(ordinary.forwarded?.model?.provider).toBe(drifted.provider);
+			vi.restoreAllMocks();
+			const locked = await spawnWith({ agent, modelOverride: [selectorOf(drifted)], settings: governed, modelRegistry: fakeModelRegistry(drifted) });
+			expect(locked.result.exitCode).not.toBe(0);
+			expect(locked.forwarded).toBeUndefined();
+		} finally {
+			unpin();
+		}
+	});
+
 	it("does not substitute the parent when a governed child's credentials are missing", async () => {
 		const parentModel = sol();
 		const settings = Settings.isolated({ "tier.subagent": "priority" });
 		settings.freezeGoverned(settings.snapshotGoverned());
+		settings.bindGovernedModels(new Map([["scout", sonnet()]]));
 		const { result, forwarded } = await spawnWith({
 			agent: scout(selectorOf(sonnet())),
 			parentActiveModelPattern: selectorOf(parentModel),
@@ -420,7 +461,10 @@ describe("runSubprocess per-agent service-tier overrides", () => {
 	it("disables retry and server-side model fallback only for governed child sessions", async () => {
 		for (const locked of [false, true]) {
 			const settings = Settings.isolated({ "retry.enabled": true });
-			if (locked) settings.freezeGoverned(settings.snapshotGoverned());
+			if (locked) {
+				settings.freezeGoverned(settings.snapshotGoverned());
+				settings.bindGovernedModels(new Map([["scout", sonnet()]]));
+			}
 			const { result, forwarded } = await spawnWith({
 				agent: scout(selectorOf(sonnet())),
 				settings,

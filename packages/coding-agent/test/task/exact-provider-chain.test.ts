@@ -68,6 +68,7 @@ it.each([false, true])("runs a depth-two exact task chain through local MCP (gov
 				["worker", resolveExactMcpOrigins(worker.tools!, manager.getTools())],
 			]));
 			settings.freezeGoverned(settings.snapshotGoverned());
+			settings.bindGovernedModels(new Map(["manager", "integrator", "worker"].map(name => [name, mock])));
 		}
 		const result = await runSubprocess({ cwd: root, artifactsDir: path.join(root, "artifacts"), agent: role("manager", ["task", "yield"], ["integrator"]), inheritedSessionAgents: [integrator, worker], task: "manager-marker", index: 0, id: "Manager", modelOverride: "mock/mock-model", authStorage: auth, modelRegistry: registry, settings, mcpManager: manager, enableLsp: false, enableIrc: false });
 		if (result.exitCode !== 0) throw new Error(`chain failed: ${result.stderr} ${result.output}`);
