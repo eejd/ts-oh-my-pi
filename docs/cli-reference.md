@@ -70,6 +70,7 @@ Argument handling:
 
 | Flag                  | Description                                                                                  |
 | --------------------- | -------------------------------------------------------------------------------------------- |
+| `--agent <name>`      | Start a governed native agent; its exact role, tools and session are locked, and competing launch overrides are refused. |
 | `--cwd <dir>`         | Directory to start in (overrides the launch cwd).                                            |
 | `--add-dir <dir>`     | Add a workspace directory beyond the working directory (repeatable).                         |
 | `--allow-home`        | Allow starting in `~` without auto-switching to a temp dir.                                  |

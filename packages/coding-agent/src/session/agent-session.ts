@@ -9110,7 +9110,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	#assertModelStateUnlocked(action: string): void {
-		if (this.#lockSessionState) {
+		if (this.#lockSessionState || this.settings.governedFrozen) {
 			throw new Error(
 				`Cannot ${action}: a governed native root's model and thinking come from its role alone and are locked.`,
 			);

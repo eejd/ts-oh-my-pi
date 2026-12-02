@@ -80,7 +80,10 @@ describe("MCP through the in-process host", () => {
 		const manager = await connected({
 			legacy: { ...legacyConfig(), env: { OMP_TEST_MCP_SIGNAL_LOG: signalLog } },
 		});
-		const before = (await fs.readFile(signalLog, "utf8")).trim().split("\n").length;
+		const before = (await fs.readFile(signalLog, "utf8").catch(error => {
+			if (error.code === "ENOENT") return "";
+			throw error;
+		})).split("\n").filter(Boolean).length;
 		await manager.disconnectAll();
 		await drainReleasedLocalMcpUnits();
 		const signals = (await fs.readFile(signalLog, "utf8")).trim().split("\n");

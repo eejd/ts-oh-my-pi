@@ -818,6 +818,17 @@ export const GOVERNED_FROZEN_PREFIXES: readonly string[] = [
 	"disabledExtensions",
 	"systemPromptTemplates",
 	"find.verifyModel",
+	"edit.magic.model",
+	"sharpshooter.model",
+	"spotlight.model",
+	"mnemopi.llmModel",
+	"mnemopi.embeddingModel",
+	"temperature",
+	"topP",
+	"topK",
+	"minP",
+	"presencePenalty",
+	"repetitionPenalty",
 ];
 
 /** Launch-time governed values captured by {@link Settings.snapshotGoverned}. */

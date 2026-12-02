@@ -12,11 +12,34 @@ import { createAgentSession, discoverAuthStorage } from "@oh-my-pi/pi-coding-age
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { discoverAgents, pinGovernedAgents } from "@oh-my-pi/pi-coding-agent/task/discovery";
 import { cfgTaskMaxConcurrency } from "@oh-my-pi/pi-coding-agent/task/settings";
-import { executeBuiltinSlashCommand } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
+import { executeBuiltinSlashCommand, isGovernedBuiltinBlocked } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
 import { executeAcpBuiltinSlashCommand } from "@oh-my-pi/pi-coding-agent/slash-commands/acp-builtins";
 import { SelectorController } from "@oh-my-pi/pi-coding-agent/modes/controllers/selector-controller";
+import { cfgEditMagicModel } from "@oh-my-pi/pi-coding-agent/edit/settings";
+import { cfgSharpshooterModel } from "@oh-my-pi/pi-coding-agent/sharpshooter/settings";
+import { cfgSpotlightModel } from "@oh-my-pi/pi-coding-agent/spotlight/settings";
+import { cfgMnemopiLlmModel, cfgMnemopiEmbeddingModel } from "@oh-my-pi/pi-coding-agent/mnemopi/settings";
+import { cfgTemperature, cfgTopP, cfgTopK, cfgMinP, cfgPresencePenalty, cfgRepetitionPenalty } from "@oh-my-pi/pi-coding-agent/session/settings";
 
 describe("governed native roots", () => {
+	it.each(["ratchet", "omfg", "add-dir", "remove-dir", "computer", "skills"])(
+		"blocks governed authority-changing command %s",
+		command => expect(isGovernedBuiltinBlocked(command, "install example")).toBe(true),
+	);
+	it.each([
+		[cfgEditMagicModel, "p/model"], [cfgSharpshooterModel, "p/model"],
+		[cfgSpotlightModel, "p/model"], [cfgMnemopiLlmModel, "p/model"],
+		[cfgMnemopiEmbeddingModel, "p/model"], [cfgTemperature, 0.5], [cfgTopP, 0.5],
+		[cfgTopK, 20], [cfgMinP, 0.1], [cfgPresencePenalty, 0.5], [cfgRepetitionPenalty, 1.1],
+	])("freezes governed inference setting $id while ordinary settings change", (setting, value) => {
+		const ordinary = Settings.isolated();
+		const governed = Settings.isolated();
+		governed.freezeGoverned(governed.snapshotGoverned());
+		(setting as typeof cfgTemperature).set(ordinary, value as number);
+		expect((setting as typeof cfgTemperature).get(ordinary)).toBe(value);
+		expect(() => (setting as typeof cfgTemperature).set(governed, value as number)).toThrow(SettingsFrozenError);
+	});
+
 	it("rejects competing CLI authority while an ordinary launch keeps it", () => {
 		for (const option of [
 			["--model", "x"], ["--provider", "x"], ["--models", "x"], ["--smol", "x"], ["--slow", "x"],
@@ -260,8 +283,13 @@ describe("governed native roots", () => {
 		};
 		const ordinary = (await createAgentSession(base)).session;
 		const locked = (await createAgentSession({ ...base, sessionManager: SessionManager.inMemory(), settings: Settings.isolated(), lockSessionState: true })).session;
+		const childSettings = Settings.isolated();
+		const child = (await createAgentSession({ ...base, sessionManager: SessionManager.inMemory(), settings: childSettings })).session;
+		childSettings.freezeGoverned(childSettings.snapshotGoverned());
 		try {
 			ordinary.setThinkingLevel("auto");
+			await expect(child.applyAgentModelChange({ effort: "auto" })).rejects.toThrow(/locked/);
+			expect(() => child.setThinkingLevel("auto")).toThrow(/locked/);
 			expect(ordinary.configuredThinkingLevel()).toBe("auto");
 			await ordinary.setModelTemporary(otherModel);
 			expect(ordinary.model?.id).toBe(otherModel.id);
@@ -305,6 +333,7 @@ describe("governed native roots", () => {
 		} finally {
 			await ordinary.dispose();
 			await locked.dispose();
+			await child.dispose();
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
 	});

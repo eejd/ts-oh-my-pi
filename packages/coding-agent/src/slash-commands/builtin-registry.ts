@@ -92,6 +92,13 @@ const FROZEN_SETTING_COMMANDS: ReadonlySet<string> = new Set([
 	"security",
 	// Cleanse creates its own write-capable subagents outside the admitted spawn allowlist.
 	"cleanse",
+	// Modes, workspace roots and installed tools must not change after admission.
+	"ratchet",
+	"omfg",
+	"add-dir",
+	"remove-dir",
+	"computer",
+	"skills",
 	// Re-discover agents / plugins / MCP servers of the running root.
 	"reload-plugins",
 	"marketplace",

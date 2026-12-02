@@ -357,6 +357,9 @@ export class AgentProtocolHandler implements ProtocolHandler {
 		const [field] = segments;
 		const remote = pid !== undefined && !pid.local;
 		if (segments.length === 1 && (field === "model" || field === "effort")) {
+			if (session.settings.governedFrozen) {
+				throw new Error("Agent model controls are unavailable in a governed session.");
+			}
 			if (remote || named === "all" || named === "peers" || url.search) {
 				throw new Error("Agent model controls require a local agent id and no query parameters.");
 			}

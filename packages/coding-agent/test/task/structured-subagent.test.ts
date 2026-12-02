@@ -383,6 +383,21 @@ describe("structured subagent policy", () => {
 });
 
 describe("structured subagent dispatch", () => {
+	it("keeps a model-less governed child on its admitted default after a parent handoff", async () => {
+		mockDiscovery({ ...AGENT, model: undefined });
+		const policies = [];
+		for (const locked of [false, true]) {
+			const settings = Settings.isolated({ modelRoles: { default: "openai/gpt-4o:high" } });
+			if (locked) settings.freezeGoverned(settings.snapshotGoverned());
+			const parent = session({ settings });
+			parent.getActiveModelString = () => "openai/gpt-4o-mini";
+			parent.getModelString = () => "openai/gpt-4o:high";
+			policies.push(await resolveEffectiveSubagentPolicy(request({ session: parent })));
+		}
+		expect(policies[0]?.modelOverride).toEqual(["openai/gpt-4o-mini"]);
+		expect(policies[1]?.modelOverride).toEqual(["openai/gpt-4o:high"]);
+	});
+
 	it("ignores caller-selected child models and effort only for governed settings", async () => {
 		const admitted = "anthropic/claude-opus-4-5";
 		mockDiscovery({ ...AGENT, model: ["@definition"] });
