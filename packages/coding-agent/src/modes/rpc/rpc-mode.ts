@@ -2387,6 +2387,9 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			case "switch_session":
 			case "branch":
 			case "fork": {
+				if (session.sessionStateLocked) {
+					return error(id, command.type, "A governed native root's session state is locked.");
+				}
 				// Fast refusal before the goal controller voids a waiting continuation;
 				// fork() repeats the check after each of its own awaits.
 				if (command.type === "fork" && session.isBusyForSnapshot) {
@@ -2487,6 +2490,9 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			}
 
 			case "open_session": {
+				if (session.sessionStateLocked) {
+					return error(id, "open_session", "A governed native root's session state is locked.");
+				}
 				const requestedModel = await resolveRequestedRpcModel(session, command);
 				await stopDictationForSessionChange();
 				const fileBeforeOpen = session.sessionFile;
@@ -2590,6 +2596,9 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			}
 
 			case "goal": {
+				if (session.sessionStateLocked) {
+					return error(id, "goal", "Goal mode is unavailable in a governed native root.");
+				}
 				try {
 					return success(id, "goal", await goalController.handle(command));
 				} catch (goalError) {
@@ -2634,6 +2643,9 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			}
 
 			case "set_host_tools": {
+				if (session.sessionStateLocked) {
+					return error(id, "set_host_tools", "Host tools cannot replace a governed native root's tool scope.");
+				}
 				const tools = normalizeHostToolDefinitions(command.tools);
 				const rpcTools = hostToolBridge.setTools(tools);
 				await session.refreshRpcHostTools(rpcTools);
@@ -2689,6 +2701,9 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			}
 
 			case "set_host_uri_schemes": {
+				if (session.sessionStateLocked) {
+					return error(id, "set_host_uri_schemes", "Host URI schemes cannot change in a governed native root.");
+				}
 				try {
 					const schemes = hostUriBridge.setSchemes(command.schemes);
 					return success(id, "set_host_uri_schemes", { schemes });
@@ -2910,6 +2925,9 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			// =================================================================
 
 			case "bash": {
+				if (session.sessionStateLocked && !session.getToolByName("bash")) {
+					return error(id, "bash", "Bash is not declared in the governed native root's tool scope.");
+				}
 				// Reject rather than coerce: a falsy non-boolean such as `null` would silently share the output.
 				if (command.excludeFromContext !== undefined && typeof command.excludeFromContext !== "boolean") {
 					return error(id, "bash", "excludeFromContext must be a boolean");
@@ -2972,6 +2990,9 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			}
 
 			case "handoff": {
+				if (session.sessionStateLocked) {
+					return error(id, "handoff", "Handoff is unavailable in a governed native root.");
+				}
 				await session.compact(command.customInstructions, { mode: "handoff" });
 				return success(id, "handoff", {});
 			}

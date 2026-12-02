@@ -353,7 +353,7 @@ import {
 	type ToolSession,
 } from "./tools/registry";
 import { SPECIAL_TOOL_NAMES, specialToolApplies } from "./tools/special-tools";
-import { ExactToolCeiling, ExactToolScopeError, type ExactToolScopeSpec, PROTOCOL_TOOL_NAMES } from "./tools/exact-tool-scope";
+import { assertExactMcpOriginsUnchanged, ExactToolCeiling, ExactToolScopeError, type ExactToolScopeSpec, PROTOCOL_TOOL_NAMES } from "./tools/exact-tool-scope";
 import { setExactChildMcpManager } from "./tools/exact-mcp-manager";
 import { supportsExternalThinking } from "./tools/think";
 import {
@@ -875,6 +875,13 @@ export interface CreateAgentSessionOptions {
 	 */
 	preloadedPreparedExtensions?: readonly PreparedExtension[];
 	/**
+	 * Extension flag values collected before {@link preloadedPreparedExtensions} are rebound into a
+	 * fresh runtime. Applied only to flags the rebound extensions register, so an approved CLI flag
+	 * value is not lost to the rebinding.
+	 * @internal
+	 */
+	preloadedExtensionFlagValues?: ReadonlyMap<string, boolean | string>;
+	/**
 	 * Pre-discovered custom-tool source paths from `.omp/tools/`, `.claude/tools/`,
 	 * plugins, etc. When provided, the filesystem-scan inside
 	 * `discoverCustomToolPaths()` is skipped — subagents inherit the parent's
@@ -935,6 +942,10 @@ export interface CreateAgentSessionOptions {
 	mcpToolScope?: MCPToolScope;
 	/** Refreshes this session's MCP tools from {@link mcpManager}'s current view at once; set by the follower of a shared manager (`ToolSession.syncMCPTools`). */
 	syncMCPTools?: () => Promise<void>;
+	/** Transfer the supplied manager's lifetime to this session. */
+	ownsMcpManager?: boolean;
+	/** Lock governed root model, tier and session state. */
+	lockSessionState?: boolean;
 
 	/** Enable LSP integration (tool, formatting, diagnostics, warmup). Default: true */
 	enableLsp?: boolean;
@@ -3294,6 +3305,10 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			for (const { path, error } of extensionsResult.errors) {
 				logger.error("Failed to bind extension", { path, error });
 			}
+			const reboundFlags = new Set(extensionsResult.extensions.flatMap(extension => [...extension.flags.keys()]));
+			for (const [name, value] of options.preloadedExtensionFlagValues ?? []) {
+				if (reboundFlags.has(name)) extensionsResult.runtime.flagValues.set(name, value);
+			}
 		} else if (options.preloadedExtensionPaths) {
 			extensionPaths = options.preloadedExtensionPaths;
 			extensionsResult = await logger.time("loadExtensions", loadExtensions, extensionPaths, cwd, eventBus);
@@ -5579,6 +5594,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// waits out startup-deferred discovery so its stale result cannot land after.
 		let ownedMcpReload: Promise<unknown> = Promise.resolve();
 		const owningMcpManager = ownedMcpManager;
+		const transferredMcpManager =
+			options.ownsMcpManager && options.mcpManager instanceof MCPManager ? options.mcpManager : undefined;
 		const reloadOwnedMcpServers = owningMcpManager
 			? (): Promise<MCPLoadResult | undefined> => {
 					const takesOverStartup = startDeferredMCPDiscovery && !initialMcpDiscovery && !startupMcpSuperseded;
@@ -5744,8 +5761,16 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			setMcpServerInstructionsSource: source => {
 				hostMcpServerInstructions = source;
 			},
-			disconnectOwnedMcpManager: ownedMcpManager ? () => ownedMcpManager.disconnectAll() : undefined,
+			disconnectOwnedMcpManager:
+				(ownedMcpManager ?? transferredMcpManager)
+					? () => (ownedMcpManager ?? transferredMcpManager)!.disconnectAll()
+					: undefined,
 			reloadOwnedMcpServers,
+			lockSessionState: options.lockSessionState === true,
+			mcpRefreshGuard:
+				options.lockSessionState === true && toolCeiling
+					? tools => assertExactMcpOriginsUnchanged(toolCeiling.toSpec().mcpOrigins, tools)
+					: undefined,
 			ttsrManager,
 			obfuscator,
 			agentId: resolvedAgentId,

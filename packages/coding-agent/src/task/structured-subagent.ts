@@ -362,6 +362,9 @@ function assertPlanControlsAllowed(request: StructuredSubagentRequest, planMode:
 /** The per-call gate's refusal for `invocationKind` calls, or `undefined` when `task.perCallModel` allows them. */
 function perCallModelDisabledReason(settings: Settings, invocationKind: "task" | "eval"): string | undefined {
 	if (perCallModelEnabled(settings, invocationKind)) return undefined;
+	if (settings.governedFrozen) {
+		return "Per-call model is unavailable: a governed native root takes every child's model from its admitted role. Omit model.";
+	}
 	const mode = cfgTaskPerCallModel.get(settings);
 	const operatorMode = cfgTaskPerCallModel.get(settings.grantAuthority());
 	// Project settings can turn the gate off but never on, so name both values when they differ.
@@ -577,7 +580,8 @@ export async function resolveEffectiveSubagentPolicy(
 		: undefined;
 	const agentAccountPools = validateAgentAccountPools(cfgTaskAgentAccountPools.get(request.session.settings));
 	const oauthAccountPools = Object.hasOwn(agentAccountPools, agentName) ? agentAccountPools[agentName] : undefined;
-	const perCallSelector: unknown = request.perCallModel;
+	// A governed native root takes every child's model from its admitted role: a per-call model is ignored.
+	const perCallSelector: unknown = request.session.settings.governedFrozen ? undefined : request.perCallModel;
 	const parentActiveModel = request.session.getActiveModel?.();
 	const userTaggedEffort =
 		sessionAgents.includes(agent) &&
@@ -600,7 +604,8 @@ export async function resolveEffectiveSubagentPolicy(
 				);
 	const parentActiveModelPattern = perCallModelGrants ? undefined : request.session.getActiveModelString?.();
 	const modelResolution = {
-		requestModel: request.model,
+		// A governed native root takes every child's model from its admitted role: a caller-supplied model is ignored.
+		requestModel: request.session.settings.governedFrozen ? undefined : request.model,
 		settingsOverride: agentModelOverrides[agentName],
 		agentModel: effectiveAgent.model,
 		settings: request.session.settings,
@@ -648,7 +653,8 @@ export async function resolveEffectiveSubagentPolicy(
 			(request.enableIrc ??
 				(request.session.enableIrc !== false &&
 					isIrcEnabled(request.session.settings, request.session.taskDepth ?? 0))),
-		effort: userTaggedEffort ? undefined : request.effort,
+		// A governed native root runs every child at its admitted role effort: a caller `effort` is ignored.
+		effort: userTaggedEffort || request.session.settings.governedFrozen ? undefined : request.effort,
 	};
 }
 
@@ -685,7 +691,8 @@ async function applySpawnHook(
 	if (spawnResult?.block) {
 		throw new StructuredSubagentError("preflight", spawnResult.reason ?? "Subagent spawn blocked by extension.");
 	}
-	if (spawnResult?.model === undefined) return policy;
+	// An extension may block a spawn, but on a governed native root it cannot swap the admitted role's model.
+	if (spawnResult?.model === undefined || request.session.settings.governedFrozen) return policy;
 	const replacement = resolveConfiguredModelPatterns(spawnResult.model, request.session.settings);
 	if (replacement.length === 0) return policy;
 	return { ...policy, modelOverride: replacement, modelRoute: spawnResult.note };

@@ -35,6 +35,76 @@ import type {
 
 export type { BuiltinSlashCommand, SubcommandDef } from "./types";
 
+/**
+ * Builtins that replace, rewind or re-launch the session. A governed native root runs from its role
+ * alone, so none of them is available there (the session methods they call refuse as well).
+ */
+const SESSION_REPLACING_COMMANDS: ReadonlySet<string> = new Set([
+	"new",
+	"delete",
+	"handoff",
+	"resume",
+	"branch",
+	"fork",
+	"tree",
+	"move",
+	"restart",
+	"join",
+	"tan",
+	// /wt creates a git worktree and branch BEFORE moving the session; the move is refused, so refuse up front.
+	"wt",
+	"worktree",
+]);
+
+/**
+ * Builtins that change the model, its role or the thinking level. A governed native root takes both
+ * only from its role, so none of them is available there (the session setters refuse as well).
+ * Internal flows (prewalk / plan-yolo hand-off, retry fallback) do not go through these.
+ */
+const MODEL_CHANGING_COMMANDS: ReadonlySet<string> = new Set([
+	"model",
+	"switch",
+	"plan",
+	"prewalk",
+	"modelpreset",
+	"effort",
+	"plan-review",
+	"vibe",
+	"goal",
+	"guided-goal",
+	"loop",
+]);
+
+/**
+ * Builtins that edit settings a governed native root freezes at launch (agent model overrides and
+ * enablement, advisor enablement). The settings themselves refuse writes; refusing up front keeps the
+ * TUI from surfacing the error out of an editor that does not expect one.
+ */
+const FROZEN_SETTING_COMMANDS: ReadonlySet<string> = new Set([
+	"agents",
+	"advisor",
+	// Service tier (billing/priority) and the slow-mode setting.
+	"fast",
+	"ultrafast",
+	"setup",
+	"slow",
+	// Side sessions built from a settings clone (outside the frozen settings, auto-approved, no gate extension).
+	"security",
+	// Re-discover agents / plugins / MCP servers of the running root.
+	"reload-plugins",
+	"marketplace",
+	"plugins",
+	"mcp",
+	// Extension Control Center: toggles/reconnects MCP servers (reloading their config from disk) and extensions.
+	"extensions",
+]);
+
+/** Whether a builtin can replace governed session authority or its launch-time settings. */
+export function isGovernedBuiltinBlocked(name: string, args: string): boolean {
+	return SESSION_REPLACING_COMMANDS.has(name) || FROZEN_SETTING_COMMANDS.has(name) ||
+		MODEL_CHANGING_COMMANDS.has(name) || (name === "session" && /^delete\b/.test(args));
+}
+
 /** TUI-specific runtime accepted by `executeBuiltinSlashCommand`. */
 export type BuiltinSlashCommandRuntime = TuiSlashCommandRuntime;
 
@@ -163,6 +233,14 @@ export async function executeBuiltinSlashCommand(
 			clearSubmittedText(runtime);
 		}
 		return true;
+	}
+	if (runtime.ctx.session?.sessionStateLocked) {
+		const blocked = isGovernedBuiltinBlocked(command.name, parsed.args);
+		if (blocked) {
+			runtime.ctx.showError(`/${command.name} is unavailable in a governed native root.`);
+			clearSubmittedText(runtime);
+			return true;
+		}
 	}
 	if (command.handleTui) return promptOrConsumed(await command.handleTui(parsed, runtime));
 	if (command.handle) {

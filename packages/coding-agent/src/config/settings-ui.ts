@@ -1,5 +1,5 @@
 import { SETTING_TABS, type SettingsDisplayEntry, type SettingsHost } from "./settings-defs";
-import { isSettingsInitialized, Settings, settings } from "./settings";
+import { isSettingsInitialized, Settings, SettingsFrozenError, settings } from "./settings";
 import { orderedSettings } from "./all-settings";
 import { type AnySetting, lookup } from "./registry";
 import { cfgPlanAutosave, cfgPlanEnabled } from "../plan-mode/settings";
@@ -59,7 +59,7 @@ function envNote(setting: AnySetting): string {
  * edits the value of the settings layers, never an environment-supplied one (so an env credential
  * is never pre-filled or written to config); descriptions note an active environment variable.
  */
-export function createSettingsHost(): SettingsHost {
+export function createSettingsHost(onRefused?: (message: string) => void): SettingsHost {
 	const entries: SettingsDisplayEntry[] = [];
 	for (const tab of SETTING_TABS) {
 		for (const setting of orderedSettings()) {
@@ -82,11 +82,22 @@ export function createSettingsHost(): SettingsHost {
 		if (!setting) throw new Error(`Unknown setting: ${path}`);
 		return setting;
 	};
+	const refusable = (write: () => void): void => {
+		try {
+			write();
+		} catch (error) {
+			if (!(error instanceof SettingsFrozenError)) throw error;
+			if (!onRefused) throw error;
+			onRefused(error.message);
+		}
+	};
 	return {
 		entries,
 		get: path => lookup(path)?.layered(settings),
-		set: (path, value) => resolve(path).set(settings, value),
-		unset: path => resolve(path).unset(settings),
+		// A governed native root freezes part of the schema: a refused write is reported, never thrown into the
+		// overlay's input handler (an uncaught throw there would end the attended session).
+		set: (path, value) => refusable(() => resolve(path).set(settings, value)),
+		unset: path => refusable(() => resolve(path).unset(settings)),
 		normalizeProviderLimits: normalizeProviderMaxInFlightRequests,
 		validateProviderLimits: validateProviderMaxInFlightRequests,
 	};
