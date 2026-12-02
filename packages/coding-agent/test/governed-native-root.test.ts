@@ -12,7 +12,7 @@ import { createAgentSession, discoverAuthStorage } from "@oh-my-pi/pi-coding-age
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { discoverAgents, pinGovernedAgents } from "@oh-my-pi/pi-coding-agent/task/discovery";
 import { cfgTaskMaxConcurrency } from "@oh-my-pi/pi-coding-agent/task/settings";
-import { executeBuiltinSlashCommand, isGovernedBuiltinBlocked } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
+import { BUILTIN_SLASH_COMMANDS_INTERNAL, executeBuiltinSlashCommand, isGovernedBuiltinBlocked } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
 import { executeAcpBuiltinSlashCommand } from "@oh-my-pi/pi-coding-agent/slash-commands/acp-builtins";
 import { SelectorController } from "@oh-my-pi/pi-coding-agent/modes/controllers/selector-controller";
 import { cfgEditMagicModel } from "@oh-my-pi/pi-coding-agent/edit/settings";
@@ -22,6 +22,21 @@ import { cfgMnemopiLlmModel, cfgMnemopiEmbeddingModel } from "@oh-my-pi/pi-codin
 import { cfgTemperature, cfgTopP, cfgTopK, cfgMinP, cfgPresencePenalty, cfgRepetitionPenalty } from "@oh-my-pi/pi-coding-agent/session/settings";
 
 describe("governed native roots", () => {
+	it("classifies every builtin command for governed execution", () => {
+		const blocked = "add-dir advisor agents branch cleanse computer delete effort extensions fast fork goal guided-goal handoff join live loop marketplace mcp model modelpreset move new omfg plan plan-review plugins prewalk ratchet reload-plugins remove-dir restart resume security setup skills slow switch tan tree ultrafast vibe wt".split(" ");
+		// Observation, display, and in-place context controls do not replace role/model/tool authority.
+		const observation = "browser changelog clear context copy debug dirs dump extended-context fresh hotkeys jobs open pause record settings shake stats tools trace usage".split(" ");
+		// These accept attended operator actions or prompt text, but do not grant the model additional tools.
+		const operator = "btw collab commit compact exit export force forget-approvals git hub leave local login logout memory pin queue quit rename retry schedule session share skillful ssh todo unpin".split(" ");
+		const classified = [...blocked, ...observation, ...operator];
+		expect(new Set(classified).size).toBe(classified.length);
+		expect(classified.toSorted()).toEqual(BUILTIN_SLASH_COMMANDS_INTERNAL.map(command => command.name).toSorted());
+		for (const name of blocked) expect(isGovernedBuiltinBlocked(name, "")).toBe(true);
+		for (const name of [...observation, ...operator]) expect(isGovernedBuiltinBlocked(name, "")).toBe(false);
+		expect(isGovernedBuiltinBlocked("session", "delete")).toBe(true);
+		expect(isGovernedBuiltinBlocked("compact", "handoff")).toBe(true);
+	});
+
 	it("requires an explicit provider for duplicate model ids and pins a qualified role", () => {
 		const model = getBundledModel("openai", "gpt-4o-mini")!;
 		const duplicate = { ...model, provider: "other-provider" };
@@ -58,6 +73,7 @@ describe("governed native roots", () => {
 			["--plan-yolo-into", "x"], ["--advisor"], ["--thinking", "high"], ["--service-tier", "priority"],
 			["--preset", "x"], ["--approval-mode", "yolo"], ["--auto-approve"], ["--yolo"],
 			["--provider-session-id", "x"], ["--prompt-cache-key", "x"], ["--config", "x"], ["--api-key", "x"],
+			["--profile", "x"], ["--alias", "x"],
 			["--system-prompt", "x"], ["--system-prompt-template", "x"], ["--append-system-prompt", "x"],
 			["--tools", "read"], ["--no-tools"], ["--continue"], ["--resume"], ["--restore"], ["--session"],
 			["--fork", "x"], ["--from-claude"], ["--from-codex"], ["--session-dir", "x"], ["--goal", "x"],
@@ -85,16 +101,17 @@ describe("governed native roots", () => {
 
 	it("refuses session, model and new mode commands before dispatch", async () => {
 		const errors: string[] = [];
-		let cleanses = 0, live = 0;
+		let cleanses = 0, live = 0, handoffs = 0;
 		const ctx = {
 			session: { sessionStateLocked: true },
 			showError: (message: string) => errors.push(message),
 			handleCleanseCommand: () => { cleanses++; },
 			handleLiveCommand: () => { live++; },
+			handleCompactCommand: () => { handoffs++; },
 		};
 		const commands = [
 			"/new", "/delete", "/handoff", "/resume", "/branch", "/fork", "/tree", "/move",
-			"/restart", "/join", "/tan", "/wt", "/worktree", "/session delete",
+			"/restart", "/join", "/tan", "/wt", "/worktree", "/session delete", "/compact handoff",
 			"/model", "/switch", "/plan", "/prewalk", "/modelpreset", "/effort", "/plan-review",
 			"/vibe", "/goal", "/guided-goal", "/loop", "/agents", "/advisor", "/fast", "/ultrafast",
 			"/setup", "/slow", "/security", "/reload-plugins", "/marketplace", "/plugins", "/mcp",
@@ -105,11 +122,14 @@ describe("governed native roots", () => {
 		}
 		expect(cleanses).toBe(0);
 		expect(live).toBe(0);
+		expect(handoffs).toBe(0);
 		ctx.session.sessionStateLocked = false;
 		expect(await executeBuiltinSlashCommand("/cleanse", { ctx: ctx as never, draftDetached: true })).toBe(true);
 		expect(cleanses).toBe(1);
 		expect(await executeBuiltinSlashCommand("/live", { ctx: ctx as never, draftDetached: true })).toBe(true);
 		expect(live).toBe(1);
+		expect(await executeBuiltinSlashCommand("/compact handoff", { ctx: ctx as never, draftDetached: true })).toBe(true);
+		expect(handoffs).toBe(1);
 		expect(errors).toHaveLength(commands.length);
 	});
 

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { clearOmpExtensionCliRoots } from "@oh-my-pi/pi-coding-agent/discovery/omp-extension-roots";
+import { parseArgs } from "@oh-my-pi/pi-coding-agent/cli/args";
 import { runRootCommand } from "@oh-my-pi/pi-coding-agent/main";
 import type { CreateAgentSessionResult } from "@oh-my-pi/pi-coding-agent/sdk";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
@@ -61,6 +62,23 @@ describe("startup timing after a headless runner starts", () => {
 			await manager.close().catch(() => undefined);
 		}
 		expect(recordedDuringPrompt).toBe(false);
+	}, 15_000);
+
+	it("refuses a governed root before starting ACP", async () => {
+		await using dir = await TempDir.create("@pi-governed-acp-");
+		const authStorage = await AuthStorage.create(":memory:");
+		let served = false;
+		const argv = ["--agent", "manager", "--mode", "acp", "--cwd", dir.path()];
+		try {
+			await expect(runRootCommand(parseArgs(argv), argv, {
+				discoverAuthStorage: async () => authStorage,
+				settings: Settings.isolated({ "marketplace.autoUpdate": "off" }),
+				runAcpMode: async () => { served = true; },
+			})).rejects.toThrow("--agent is not supported in ACP mode");
+			expect(served).toBe(false);
+		} finally {
+			authStorage.close();
+		}
 	}, 15_000);
 
 	it("stops recording before the ACP server runs", async () => {

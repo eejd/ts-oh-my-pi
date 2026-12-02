@@ -112,7 +112,8 @@ const FROZEN_SETTING_COMMANDS: ReadonlySet<string> = new Set([
 /** Whether a builtin can replace governed session authority or its launch-time settings. */
 export function isGovernedBuiltinBlocked(name: string, args: string): boolean {
 	return SESSION_REPLACING_COMMANDS.has(name) || FROZEN_SETTING_COMMANDS.has(name) ||
-		MODEL_CHANGING_COMMANDS.has(name) || (name === "session" && /^delete\b/.test(args));
+		MODEL_CHANGING_COMMANDS.has(name) || (name === "session" && /^delete\b/.test(args)) ||
+		(name === "compact" && /^handoff(?:\s|$)/i.test(args.trim()));
 }
 
 /** TUI-specific runtime accepted by `executeBuiltinSlashCommand`. */

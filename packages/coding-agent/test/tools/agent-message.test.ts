@@ -76,11 +76,17 @@ describe("write agent:// messaging", () => {
 		try {
 			await send("agent://Worker/effort", "high");
 			await send("agent://Worker/model", "worker");
-			expect(changes).toHaveLength(2);
+			const workerSession = makeSession({ senderId: "Worker" });
+			workerSession.getAgentSession = () => child;
+			await handler.write(new URL("agent://Worker/effort") as never, "high", { session: workerSession } as never);
+			workerSession.settings.freezeGoverned(workerSession.settings.snapshotGoverned());
+			await expect(handler.write(new URL("agent://Worker/effort") as never, "high", { session: workerSession } as never))
+				.rejects.toThrow(/governed/);
+			expect(changes).toHaveLength(3);
 			session.settings.freezeGoverned(session.settings.snapshotGoverned());
 			await expect(send("agent://Worker/effort", "high")).rejects.toThrow(/governed/);
 			await expect(send("agent://Worker/model", "worker")).rejects.toThrow(/governed/);
-			expect(changes).toHaveLength(2);
+			expect(changes).toHaveLength(3);
 		} finally {
 			vi.restoreAllMocks();
 		}

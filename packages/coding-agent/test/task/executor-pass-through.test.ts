@@ -34,6 +34,7 @@ import { cfgTierAnthropic, cfgTierGoogle, cfgTierOpenai } from "@oh-my-pi/pi-cod
 import { pinGovernedAgents } from "@oh-my-pi/pi-coding-agent/task/discovery";
 import { type ExecutorOptions, runSubprocess } from "@oh-my-pi/pi-coding-agent/task/executor";
 import { SubagentWorkerPool, setSubagentWorkerPoolForTests } from "@oh-my-pi/pi-coding-agent/thread/subagent-worker";
+import { pinExactRoleMcpOrigins } from "@oh-my-pi/pi-coding-agent/tools/exact-mcp-manager";
 import { createPersistedSubagentReviverFactory } from "@oh-my-pi/pi-coding-agent/task/persisted-revive";
 import { spawnRootSessionId } from "@oh-my-pi/pi-coding-agent/task/root-session";
 import { __resetDirsFromEnvForTests, removeSyncWithRetries, removeWithRetries, setAgentDir } from "@oh-my-pi/pi-utils";
@@ -439,6 +440,47 @@ describe("runSubprocess per-agent service-tier overrides", () => {
 			unpin();
 		}
 	});
+	it("refuses a governed child's changed MCP origin while ordinary dispatch accepts it", async () => {
+		const name = "mcp__server_read";
+		const manager = {
+			getTools: () => [{ name, mcpServerName: "other", mcpToolName: "read" }],
+			openToolScope: () => true,
+			closeToolScope: () => true,
+			addToolsChangedListener: () => () => {},
+		} as unknown as MCPManager;
+		pinExactRoleMcpOrigins(manager, new Map([["scout", { [name]: { serverName: "server", toolName: "read" } }]]));
+		const agent = { ...scout(selectorOf(sonnet())), toolScope: "exact" as const, tools: ["read", name] };
+		const options = { agent, mcpManager: manager, modelRegistry: fakeModelRegistry(sonnet()) };
+		const ordinary = await spawnWith(options);
+		expect(ordinary.result.stderr).toBe("");
+		expect(ordinary.result.exitCode).toBe(0);
+		vi.restoreAllMocks();
+		const settings = Settings.isolated();
+		settings.freezeGoverned(settings.snapshotGoverned());
+		settings.bindGovernedModels(new Map([["scout", sonnet()]]));
+		const governed = await spawnWith({ ...options, settings });
+		expect(governed.result.exitCode).not.toBe(0);
+		expect(governed.result.stderr).toContain("origin changed");
+		expect(governed.forwarded).toBeUndefined();
+	});
+
+	it("refuses an unavailable governed child model while ordinary dispatch runs an available model", async () => {
+		const parent = sol();
+		const agent = scout(selectorOf(sonnet()));
+		const options = { agent, parentActiveModelPattern: selectorOf(parent), modelRegistry: fakeModelRegistry(parent) };
+		const ordinary = await spawnWith({ ...options, modelOverride: [selectorOf(parent)] });
+		expect(ordinary.result.exitCode).toBe(0);
+		expect(ordinary.forwarded?.model?.id).toBe(parent.id);
+		vi.restoreAllMocks();
+		const settings = Settings.isolated();
+		settings.freezeGoverned(settings.snapshotGoverned());
+		settings.bindGovernedModels(new Map([[agent.name, sonnet()]]));
+		const governed = await spawnWith({ ...options, settings });
+		expect(governed.result.exitCode).not.toBe(0);
+		expect(governed.result.stderr).toContain("admitted model is unavailable");
+		expect(governed.forwarded).toBeUndefined();
+	});
+
 
 	it("does not substitute the parent when a governed child's credentials are missing", async () => {
 		const parentModel = sol();

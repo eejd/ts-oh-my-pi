@@ -66,6 +66,11 @@ it("applies code-driven settings to the running agent and rebuilds the prompt on
 		// Exactly one transcript entry: the watch applies the tier once.
 		const tierEntries = live.sessionManager.getBranch().filter(entry => entry.type === "service_tier_change");
 		expect(tierEntries).toHaveLength(1);
+		settings.freezeGoverned(settings.snapshotGoverned());
+		expect(() => cfg.cfgTierOpenai.set(settings, "none")).toThrow(/frozen/);
+		await Promise.resolve();
+		expect(live.serviceTierByFamily.openai).toBe("priority");
+		expect(live.sessionManager.getBranch().filter(entry => entry.type === "service_tier_change")).toHaveLength(1);
 
 		await drain();
 		const initial = live.systemPrompt.join("\n");
