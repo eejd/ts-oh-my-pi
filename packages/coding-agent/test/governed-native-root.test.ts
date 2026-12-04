@@ -178,11 +178,11 @@ describe("governed native roots", () => {
 	});
 
 	it("classifies every builtin command for governed execution", () => {
-		const blocked = "add-dir advisor agents branch cleanse computer delete effort extended-context extensions fast fork goal guided-goal handoff join live loop marketplace mcp model modelpreset move new omfg plan plan-review plugins prewalk ratchet reload-plugins remove-dir restart resume security setup skills slow switch tan tree ultrafast vibe wt".split(" ");
+		const blocked = "add-dir advisor agents branch cleanse computer delete effort extended-context extensions fast fork goal guided-goal handoff join live loop marketplace mcp model modelpreset move new omfg plan plan-review plugins prewalk ratchet reload-plugins remove-dir restart resume sampling security setup skills slow switch tan tree ultrafast vibe wt".split(" ");
 		// Observation, display, and in-place context controls do not replace role/model/tool authority.
 		const observation = "browser changelog clear context copy debug dirs dump fresh hotkeys jobs open pause record settings shake stats tools trace usage".split(" ");
 		// These accept attended operator actions or prompt text, but do not grant the model additional tools.
-		const operator = "btw collab commit compact exit export force forget-approvals git hub leave local login logout memory pin queue quit rename retry schedule session share skillful ssh todo unpin".split(" ");
+		const operator = "btw collab commit compact exit export force forget-approvals git hub leave local login logout memory pin queue quit rename retry schedule secrets session share skillful ssh todo unpin".split(" ");
 		const classified = [...blocked, ...observation, ...operator];
 		expect(new Set(classified).size).toBe(classified.length);
 		expect(classified.toSorted()).toEqual(BUILTIN_SLASH_COMMANDS_INTERNAL.map(command => command.name).toSorted());
