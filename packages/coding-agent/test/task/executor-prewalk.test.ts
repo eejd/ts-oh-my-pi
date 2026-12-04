@@ -79,6 +79,7 @@ describe("runSubprocess per-agent prewalk", () => {
 			else expect(forwarded?.prewalk?.target).toMatchObject({ id: target.id, provider: target.provider });
 		}
 	});
+	const withTools = (tools: string[]): Partial<AgentDefinition> => ({ prewalk: T, tools });
 
 	it.each([
 		{
@@ -121,6 +122,18 @@ describe("runSubprocess per-agent prewalk", () => {
 			agent: { name: "sonic" },
 			settings: () => withSmol(s => cfgTaskPrewalk.set(s, true)),
 			armed: false,
+		},
+		{
+			name: "skips an agent whose tools cannot reach the hand-off",
+			agent: withTools(["read", "grep", "web_search"]),
+			settings: () => Settings.isolated(),
+			armed: false,
+		},
+		{
+			name: "arms an agent whose tools can reach the hand-off through bash",
+			agent: withTools(["read", "bash"]),
+			settings: () => Settings.isolated(),
+			armed: true,
 		},
 		{
 			name: "skips a target equal to the starting model",
