@@ -98,7 +98,6 @@ import { discoverAndLoadMCPTools } from "./mcp/loader";
 import { drainReleasedLocalMcpUnits } from "./mcp/host/local";
 import { cfgMcpAllowedServers, cfgMcpEnableProjectConfig, cfgMcpStartupTimeoutMs } from "./mcp/settings";
 import { discoverAgents, getAgent, pinGovernedAgents } from "./task/discovery";
-import { createMCPProxyTools } from "./task/executor";
 import { isMCPToolName } from "./tools/builtin-names";
 import { normalizeExactToolNames, resolveExactMcpOrigins } from "./tools/exact-tool-scope";
 import { pinExactRoleMcpOrigins } from "./tools/exact-mcp-manager";
@@ -2042,6 +2041,8 @@ async function admitNativeRootMcp(
 		const mcpOrigins = resolveExactMcpOrigins(scope.names, managerTools);
 		// The root mints its proxies from its own view of the manager; children seed theirs from it.
 		manager.openToolScope(NATIVE_ROOT_MCP_SCOPE);
+		// Loaded on demand: the executor pulls the SDK graph, which the launch graph keeps out.
+		const { createMCPProxyTools } = await import("./task/executor");
 		const proxies = createMCPProxyTools(manager, NATIVE_ROOT_MCP_SCOPE).filter(tool => {
 			const origin = mcpOrigins[tool.name];
 			return (
