@@ -3078,15 +3078,17 @@ export class ExtensionRunner {
 			if (!handlers || handlers.length === 0) continue;
 
 			for (const handler of handlers) {
+				if (signal?.aborted) return { block: true, reason: "Subagent spawn aborted." };
 				const handlerResult = await this.#runHandlerWithTimeout(
 					handler,
 					event,
 					ctx,
 					ext,
 					extensionHandlerTimeoutMs,
-					undefined,
+					(kind, message) => ({ block: true, reason: `before_subagent_spawn handler ${kind}: ${message}` }),
 					signal,
 				);
+				if (signal?.aborted) return { block: true, reason: "Subagent spawn aborted." };
 				if (!handlerResult) continue;
 				const result = handlerResult as BeforeSubagentSpawnEventResult;
 				if (result.block) return result;

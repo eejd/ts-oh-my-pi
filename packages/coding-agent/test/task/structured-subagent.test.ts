@@ -514,8 +514,12 @@ describe("structured subagent dispatch", () => {
 			type: "before_subagent_spawn",
 			agent: "worker",
 			invocationKind: "task",
+			parentAgentId: "Main",
+			invocationId: expect.any(String),
+			input: { task: dispatched[0].task, steps: undefined, context: undefined },
 			modelRole: "definition",
 			patterns: [OPUS],
+			spawnKey: undefined,
 		});
 
 		for (const index of [undefined, 2]) {
@@ -540,6 +544,51 @@ describe("structured subagent dispatch", () => {
 		expect(dispatched).toHaveLength(1);
 		expect(artifactsDirsFromRegistry()).toEqual([]);
 	});
+
+	for (const invocationKind of ["task", "eval"] as const) {
+		it(`exposes immutable final ${invocationKind} input and blocks before dispatch`, async () => {
+			mockDiscovery();
+			const parent = session();
+			const getAvailable = vi.fn(() => []);
+			parent.modelRegistry = { getAvailable } as unknown as ToolSession["modelRegistry"];
+			parent.getAgentId = () => "actual-parent";
+			const events: BeforeSubagentSpawnEvent[] = [];
+			parent.emitBeforeSubagentSpawn = async event => {
+				events.push(event);
+				return events.length === 2 ? { block: true, reason: "denied" } : undefined;
+			};
+			const dispatched = captureDispatch();
+			const input = request({
+				session: parent,
+				invocationKind,
+				assignment: " display only ",
+				context: "  parent context  ",
+				steps: [" first\r\nstep ", " second step "],
+			});
+			const execution = await runStructuredSubagent(input);
+			getAvailable.mockClear();
+			await expect(runStructuredSubagent(input)).rejects.toThrow("denied");
+			expect(dispatched).toHaveLength(1);
+			expect(getAvailable).not.toHaveBeenCalled();
+			expect(execution.result.invocationId).toBe(events[0].invocationId);
+			expect(events[0].parentAgentId).toBe("actual-parent");
+			expect(events[0].invocationId).not.toBe(events[1].invocationId);
+			expect(events[0].input).toEqual({
+				task: dispatched[0].task,
+				steps: dispatched[0].steps,
+				context: dispatched[0].context,
+			});
+			expect(events[0].input.task).toContain("first\nstep");
+			expect(events[0].input.task).not.toContain("display only");
+			expect(events[0].input.steps?.[1]).toContain("second step");
+			expect(events[0].input.context).toBe("parent context");
+			expect(Reflect.set(events[0], "parentAgentId", "forged")).toBe(false);
+			expect(Reflect.set(events[0].input, "task", "forged")).toBe(false);
+			expect(Reflect.set(events[0].input.steps!, "0", "forged")).toBe(false);
+			expect(Object.isFrozen(events[0].input)).toBe(true);
+			expect(Object.isFrozen(events[0].input.steps)).toBe(true);
+		});
+	}
 
 	it("suppresses plan capability sources while preserving non-plan propagation", async () => {
 		mockDiscovery();

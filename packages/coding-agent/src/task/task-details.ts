@@ -297,6 +297,8 @@ export function isWaitingOnOwnWork(progress: AgentProgress | undefined): boolean
 export interface SingleResult {
 	index: number;
 	id: string;
+	/** Correlates this execution with its before_subagent_spawn event, when initially spawned. */
+	invocationId?: string;
 	agent: string;
 	agentSource: AgentSource;
 	task: string;

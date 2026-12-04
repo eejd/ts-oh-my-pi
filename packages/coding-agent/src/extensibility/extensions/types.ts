@@ -1282,6 +1282,16 @@ export interface BeforeSubagentSpawnEvent {
 	/** Agent definition name being spawned. */
 	agent: string;
 	invocationKind: "task" | "eval";
+	/** Agent id of the session actually dispatching this invocation. */
+	readonly parentAgentId: string;
+	/** Unique id for this invocation, including repeated calls with the same label. */
+	readonly invocationId: string;
+	/** Final normalized child user prompt(s) and supplied context, before model resolution. */
+	readonly input: Readonly<{
+		task: string;
+		steps: readonly string[] | undefined;
+		context: string | undefined;
+	}>;
 	/** Pre-expansion role alias the patterns came from (`@task` -> "task"); undefined for explicit selectors. */
 	modelRole?: string;
 	/** Expanded model patterns core would spawn with, in attempt order. */
