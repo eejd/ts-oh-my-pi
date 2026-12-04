@@ -1155,6 +1155,27 @@ describe("ExtensionRunner", () => {
 			error: `handler timed out after ${timeoutMs}ms`,
 		});
 
+		it.each([
+			["error", `throw new Error("policy unavailable");`, "before_subagent_spawn handler error: policy unavailable"],
+			["timeout", `await Promise.withResolvers().promise;`, "before_subagent_spawn handler timeout: handler timed out after 10ms"],
+		])("blocks a spawn when a policy handler fails with %s", async (_kind, body, reason) => {
+			const settings = Settings.isolated({});
+			settings.freezeGoverned(settings.snapshotGoverned());
+			const { runner } = await setup({
+				"policy.ts": ext(`pi.on("before_subagent_spawn", async () => { ${body} });`),
+			}, { settings });
+			testSetExtensionHandlerTimeoutMs(10);
+			expect(await runner.emitBeforeSubagentSpawn({
+				type: "before_subagent_spawn",
+				agent: "worker",
+				invocationKind: "task",
+				parentAgentId: "parent",
+				invocationId: "invocation",
+				input: { task: "work", steps: undefined, context: undefined },
+				patterns: [],
+			})).toEqual({ block: true, reason });
+		});
+
 		it("times out session_start handlers, emits an error, and continues to sibling extensions", async () => {
 			const { runner, errors } = await setup({
 				"a-hang.ts": hang("session_start"),

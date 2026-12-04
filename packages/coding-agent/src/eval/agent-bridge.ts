@@ -72,6 +72,7 @@ export interface EvalAgentResult {
 	details: {
 		agent: string;
 		id: string;
+		invocationId?: string;
 		model?: string | string[];
 		structured: boolean;
 		schemaSource?: "caller" | "agent" | "session";
@@ -158,6 +159,7 @@ async function buildEvalAgentResult(execution: StructuredSubagentResult): Promis
 		details: {
 			agent: result.agent,
 			id: result.id,
+			...(result.invocationId !== undefined ? { invocationId: result.invocationId } : {}),
 			...(model !== undefined ? { model } : {}),
 			structured,
 			...(schemaSource !== undefined ? { schemaSource } : {}),

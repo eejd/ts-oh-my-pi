@@ -669,6 +669,9 @@ export async function resolveEffectiveSubagentPolicy(
 async function applySpawnHook(
 	request: StructuredSubagentRequest,
 	policy: EffectiveSubagentPolicy,
+	input: Pick<ExecutorOptions, "task" | "steps" | "context">,
+	parentAgentId: string,
+	invocationId: string,
 ): Promise<EffectiveSubagentPolicy> {
 	const emit = request.session.emitBeforeSubagentSpawn;
 	if (!emit) return policy;
@@ -676,18 +679,24 @@ async function applySpawnHook(
 		request.identity?.id ??
 		request.identity?.label ??
 		(request.parentToolCallId !== undefined ? `${request.parentToolCallId}:${request.index ?? 0}` : undefined);
+	const steps = input.steps ? Object.freeze([...input.steps]) : undefined;
+	const patterns = [...(policy.modelOverride ?? [])];
+	Object.freeze(patterns);
 	const spawnResult = await emit(
-		{
+		Object.freeze({
 			type: "before_subagent_spawn",
 			agent: policy.agentName,
 			invocationKind: request.invocationKind,
+			parentAgentId,
+			invocationId,
+			input: Object.freeze({ task: input.task, steps, context: input.context }),
 			modelRole: policy.modelRole,
-			patterns: policy.modelOverride ?? [],
+			patterns,
 			spawnKey,
 			...(request.parentToolCallId !== undefined
 				? { parentToolCallId: request.parentToolCallId, itemIndex: request.index ?? 0 }
 				: {}),
-		},
+		}),
 		request.signal,
 	);
 	if (spawnResult?.block) {
@@ -764,6 +773,8 @@ function buildExecutorOptions(
 	policy: EffectiveSubagentPolicy,
 	lease: ArtifactLease,
 	id: string,
+	input: Pick<ExecutorOptions, "task" | "steps" | "context">,
+	parentAgentId: string,
 ): ExecutorOptions {
 	const { session } = request;
 	const { skills, autoloadSkills } = resolveAutoloadSkills(session, policy.agent);
@@ -780,9 +791,8 @@ function buildExecutorOptions(
 		getApiKey: session.getApiKey,
 		credentialSourceSessionId: session.getCredentialSourceSessionId?.(),
 		agent: policy.effectiveAgent,
-		...spawnPrompts(request, policy.structured),
+		...input,
 		assignment: request.assignment.trim(),
-		context: request.context?.trim() || undefined,
 		planReference: undefined,
 		// Task `name` is the spawn handle (id allocation). Eval `label` is a
 		// real UI description. Copy it only for eval so generateTaskLabel can run.
@@ -866,7 +876,7 @@ function buildExecutorOptions(
 		parentHindsightSessionState: session.getHindsightSessionState?.(),
 		parentMnemopiSessionState: session.getMnemopiSessionState?.(),
 		parentTelemetry: session.getTelemetry?.(),
-		parentAgentId: session.getAgentId?.() ?? MAIN_AGENT_ID,
+		parentAgentId,
 		rootSessionId: spawnRootSessionId(session),
 		parentSessionKey: session.getAgentSession?.()?.instanceKey,
 		parentPromptCacheKey: session.getPromptCacheKey?.(),
@@ -1024,7 +1034,14 @@ function describeSalvagedWork(result: SingleResult): string {
  * lease or child dispatch; callers keep responsibility for their result text.
  */
 export async function runStructuredSubagent(request: StructuredSubagentRequest): Promise<StructuredSubagentResult> {
-	const policy = await applySpawnHook(request, await resolveEffectiveSubagentPolicy(request));
+	const resolvedPolicy = await resolveEffectiveSubagentPolicy(request);
+	const input = {
+		...spawnPrompts(request, resolvedPolicy.structured),
+		context: request.context?.trim() || undefined,
+	};
+	const invocationId = crypto.randomUUID();
+	const parentAgentId = request.session.getAgentId?.() ?? MAIN_AGENT_ID;
+	const policy = await applySpawnHook(request, resolvedPolicy, input, parentAgentId, invocationId);
 	const lease = await leaseArtifacts(request.session, request.invocationKind);
 	let changesApplied: boolean | null = null;
 	let mergeSummary = "";
@@ -1047,7 +1064,7 @@ export async function runStructuredSubagent(request: StructuredSubagentRequest):
 			label: request.identity?.label ?? (request.invocationKind === "eval" ? "EvalAgent" : undefined),
 		});
 		await refreshSkillsForAutoload(request.session, policy.agent);
-		const baseOptions = buildExecutorOptions(request, policy, lease, id);
+		const baseOptions = buildExecutorOptions(request, policy, lease, id, input, parentAgentId);
 		baseOptions.onCleanupDeferred = completion => {
 			deferredCleanup = completion;
 		};
@@ -1097,6 +1114,7 @@ export async function runStructuredSubagent(request: StructuredSubagentRequest):
 		} finally {
 			releaseHold?.();
 		}
+		result.invocationId = invocationId;
 		settled = result;
 		attachStructuredOutputMetadata(result, policy.schema);
 		hasValidStructuredOutput = result.structuredOutput?.status === "valid";
@@ -1118,7 +1136,7 @@ export async function runStructuredSubagent(request: StructuredSubagentRequest):
 				repoRoot: isolationContext.repoRoot,
 				mergeMode: policy.mergeMode,
 				recordFileChange: change => request.session.recordFileChange?.(change),
-				parentAgentId: request.session.getAgentId?.() ?? MAIN_AGENT_ID,
+				parentAgentId,
 			});
 			mergeSummary = outcome.summary;
 			changesApplied = outcome.changesApplied;
