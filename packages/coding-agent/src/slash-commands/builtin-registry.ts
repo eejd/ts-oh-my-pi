@@ -88,6 +88,10 @@ const FROZEN_SETTING_COMMANDS: ReadonlySet<string> = new Set([
 	"ultrafast",
 	"setup",
 	"slow",
+	// Session-level sampling overrides; the admitted role freezes the sampling settings.
+	"sampling",
+	"temperature",
+	"top_k",
 	// Side sessions built from a settings clone (outside the frozen settings, auto-approved, no gate extension).
 	"security",
 	// Cleanse creates its own write-capable subagents outside the admitted spawn allowlist.

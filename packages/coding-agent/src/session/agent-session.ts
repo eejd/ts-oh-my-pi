@@ -8248,6 +8248,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** Set or clear one session's sampling override without changing global settings. */
 	async setSamplingOverride(parameter: SamplingParameter, value: number | undefined): Promise<void> {
+		this.#assertGovernedLaunchState("change sampling");
 		if (this.#samplingOverrides?.[parameter] === value) return;
 		const sampling = { ...this.#samplingOverrides };
 		if (value === undefined) delete sampling[parameter];
@@ -14436,6 +14437,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** Sets the active model family's tier from a `:<speed>` suffix; `false` when the model cannot run it. */
 	setModelSpeed(speed: ModelSpeed): boolean {
+		this.#assertGovernedLaunchState("change the model speed");
 		return this.#models.setModelSpeed(speed);
 	}
 

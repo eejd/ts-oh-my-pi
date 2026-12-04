@@ -72,7 +72,7 @@ describe("runSubprocess per-agent prewalk", () => {
 				settings.bindGovernedModels(new Map([["task", primary]]));
 			}
 			const { result, forwarded } = await spawn(
-				{ toolScope: "exact", tools: ["read", "yield"], prewalk: T }, settings,
+				{ toolScope: "exact", tools: ["read", "edit", "yield"], prewalk: T }, settings,
 			);
 			expect(result.exitCode).toBe(0);
 			if (locked) expect(forwarded?.prewalk).toBeUndefined();
@@ -380,7 +380,7 @@ describe("runSubprocess task.agentPrewalkAuto", () => {
 				restrictToolNames: options.restrictToolNames,
 				agent: {
 					...taskAgent,
-					...(options.exact ? { toolScope: "exact", tools: ["read", "yield"] } : {}),
+					...(options.exact ? { toolScope: "exact", tools: ["read", "edit", "yield"] } : {}),
 					model: [options.openRouter ? "openrouter/anthropic/claude-sonnet-4.6" : P],
 				},
 			},
@@ -479,7 +479,7 @@ it("keeps ordinary exact child prewalk available", async () => {
 	const { result, forwarded } = await spawnWith({
 		settings,
 		modelRegistry: fakeModelRegistry([primary, target]),
-		agent: { ...taskAgent, model: [P], toolScope: "exact", tools: ["read", "yield"], prewalk: T },
+		agent: { ...taskAgent, model: [P], toolScope: "exact", tools: ["read", "edit", "yield"], prewalk: T },
 	});
 	expect(result.exitCode).toBe(0);
 	expect(forwarded?.prewalk?.target).toMatchObject({ id: target.id, provider: target.provider });

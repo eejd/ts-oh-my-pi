@@ -1806,8 +1806,8 @@ export function rejectNativeRootOverrides(parsed: Args): void {
 		parsed.fork !== undefined ||
 		parsed.fromClaude === true ||
 		parsed.fromCodex === true ||
-		parsed.sessionDir !== undefined || parsed.join !== undefined
-			? "--continue/--resume/--restore/--session/--fork/--from-claude/--from-codex"
+		parsed.sessionDir !== undefined || parsed.join !== undefined || parsed.sessionId !== undefined
+			? "--continue/--resume/--restore/--session/--session-id/--fork/--from-claude/--from-codex"
 			: undefined,
 		// A goal objective starts a goal loop; a native root runs its role's task without the goal tool.
 		parsed.goal !== undefined ? "--goal" : undefined,
