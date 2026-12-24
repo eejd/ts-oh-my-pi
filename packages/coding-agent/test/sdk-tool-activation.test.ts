@@ -1296,6 +1296,52 @@ describe("createAgentSession defaultInactive tool activation", () => {
 		expect(session.getMountedToolCommandNames()).toContain(name);
 	});
 
+	it("does not pin a kept tool when the keep setting clears before reconcile", async () => {
+		const name = "mcp__codegraph_explore";
+		const settings = Settings.isolated();
+		cfgToolsCommands.set(settings, true);
+		cfgToolsCommandKeepTopLevel.set(settings, [name]);
+		grantAuth("openai");
+		const session = await open({ settings });
+		await session.refreshMCPTools([mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })]);
+		await session.setActiveToolsByName(["bash", name]);
+		expect(session.getActiveToolNames()).toContain(name);
+
+		cfgToolsCommandKeepTopLevel.set(settings, []);
+		await session.setActiveToolsByName(["bash", name]);
+		expect(session.getActiveToolNames()).not.toContain(name);
+
+		await session.reconcileBuiltinTools();
+		expect(session.getActiveToolNames()).not.toContain(name);
+		expect(session.getMountedToolCommandNames()).toContain(name);
+	});
+
+	it("does not re-pin a kept tool when an older presentation snapshot is restored after clearing", async () => {
+		const name = "mcp__codegraph_explore";
+		const settings = Settings.isolated();
+		cfgToolsCommands.set(settings, true);
+		cfgToolsCommandKeepTopLevel.set(settings, [name]);
+		grantAuth("openai");
+		const session = await open({ settings });
+		await session.refreshMCPTools([mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })]);
+		await session.setActiveToolsByName(["bash", name]);
+		const snapshotActive = session.getActiveToolNames();
+		const snapshotMounted = session.getMountedToolCommandNames();
+		const snapshotKeepTopLevelOnly = session.getKeepTopLevelOnlyToolNames();
+		expect(snapshotActive).toContain(name);
+
+		cfgToolsCommandKeepTopLevel.set(settings, []);
+		await session.reconcileBuiltinTools();
+		await session.setActiveToolPresentation(
+			snapshotActive,
+			snapshotMounted,
+			false,
+			undefined,
+			snapshotKeepTopLevelOnly,
+		);
+		expect(session.getActiveToolNames()).not.toContain(name);
+	});
+
 	it("keeps a configured MCP tool top-level while other MCP tools become eval namespaces", async () => {
 		const kept = "mcp__codegraph_explore";
 		const bound = "mcp__codegraph_status";
@@ -1313,6 +1359,8 @@ describe("createAgentSession defaultInactive tool activation", () => {
 		expect(session.getActiveToolNames()).toContain("eval");
 		expect(session.getActiveToolNames()).toContain(kept);
 		expect(session.getActiveToolNames()).not.toContain(bound);
+		expect(session.getEvalBridgeToolNames()).toContain(kept);
+		expect(session.getEvalBoundToolNames()).toEqual([bound]);
 	});
 
 	it("never activates a kept tool that is disabled by default", async () => {

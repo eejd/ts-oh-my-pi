@@ -1350,7 +1350,9 @@ export class InteractiveMode implements InteractiveModeContext {
 	#headerBlocks: TranscriptBlock[] = [];
 	/** The theme load failure last warned about, so a repeated fallback does not warn again. */
 	#warnedThemeLoadError: string | undefined;
-	#planModePreviousToolPresentation: { enabled: string[]; mounted: string[]; registered: string[] } | undefined;
+	#planModePreviousToolPresentation:
+		| { enabled: string[]; mounted: string[]; registered: string[]; keepTopLevelOnly: string[] }
+		| undefined;
 	/** Goal mode owns the `goal` tool in the live roster; exit strips only that tool. */
 	#goalToolAddedByMode = false;
 	// From `/guided-goal` kickoff until the interview ends; while set, short replies like "c" are answers.
@@ -4484,6 +4486,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			enabled: previousTools.filter(name => !isMCPToolName(name)),
 			mounted: previousMountedTools.filter(name => !isMCPToolName(name)),
 			registered: this.session.getAllToolNames(),
+			keepTopLevelOnly: this.session.getKeepTopLevelOnlyToolNames(),
 		};
 		this.planModePlanFilePath = planFilePath;
 		this.planModeEnabled = true;
@@ -4565,7 +4568,12 @@ export class InteractiveMode implements InteractiveModeContext {
 	async #restorePrePlanToolPresentation(): Promise<void> {
 		const previous = this.#planModePreviousToolPresentation;
 		if (previous) {
-			await this.session.restoreNonMCPToolPresentation(previous.enabled, previous.mounted, previous.registered);
+			await this.session.restoreNonMCPToolPresentation(
+				previous.enabled,
+				previous.mounted,
+				previous.registered,
+				previous.keepTopLevelOnly,
+			);
 		}
 	}
 
@@ -4588,6 +4596,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		const planModeState = this.session.getPlanModeState();
 		const planModeTools = this.session.getEnabledToolNames();
 		const planModeMountedTools = this.session.getMountedToolCommandNames();
+		const planModeKeepTopLevelOnly = this.session.getKeepTopLevelOnlyToolNames();
 		const planModeModelState = this.session.model
 			? { model: this.session.model, thinkingLevel: this.session.configuredThinkingLevel() }
 			: undefined;
@@ -4617,7 +4626,13 @@ export class InteractiveMode implements InteractiveModeContext {
 				!Bun.deepEquals(this.session.getMountedToolCommandNames(), planModeMountedTools)
 			) {
 				try {
-					await this.session.setActiveToolPresentation(planModeTools, planModeMountedTools);
+					await this.session.setActiveToolPresentation(
+						planModeTools,
+						planModeMountedTools,
+						false,
+						undefined,
+						planModeKeepTopLevelOnly,
+					);
 				} catch (rollbackError) {
 					logger.warn("Failed to restore plan tools after plan exit failure", { error: String(rollbackError) });
 				}
@@ -5165,6 +5180,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			enabled: this.session.getEnabledToolNames().filter(name => !isMCPToolName(name)),
 			mounted: this.session.getMountedToolCommandNames().filter(name => !isMCPToolName(name)),
 			registered: this.session.getAllToolNames(),
+			keepTopLevelOnly: this.session.getKeepTopLevelOnlyToolNames(),
 		};
 
 		// Silence the abort the compaction transition raises; the `finally` clears the flag on every outcome.
@@ -5210,6 +5226,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			executionTools,
 			previousPresentation.mounted,
 			previousPresentation.registered,
+			previousPresentation.keepTopLevelOnly,
 		);
 		this.session.setPlanReferencePath(options.planFilePath);
 		this.sessionManager.appendModeChange("none", { approvedPlanFilePath: options.planFilePath });

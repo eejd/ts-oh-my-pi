@@ -549,6 +549,8 @@ export class SessionTools {
 	#evalBoundNames = new Set<string>();
 	/** Enabled mountable tools presented top-level only because `bash`, the command transport, is not enabled. */
 	#transportDemotedNames = new Set<string>();
+	/** Mountable tools kept top-level by `tools.commandKeepTopLevel` as of the last presentation apply. */
+	#keepTopLevelOnlyNames = new Set<string>();
 	#bindsMcpToEval: SessionToolsOptions["bindsMcpToEval"];
 	/**
 	 * Tool command names the current base system prompt renders in its catalog
@@ -1774,6 +1776,11 @@ export class SessionTools {
 		);
 		const mountNames = new Set(commandTransportActive ? mountEligible.map(({ name }) => name) : []);
 		const transportDemotedNames = new Set(commandTransportActive ? [] : mountEligible.map(({ name }) => name));
+		const keepTopLevelOnlyNames = new Set(
+			selectedTools
+				.filter(({ tool }) => isMountableAsToolCommand(tool) && !isMountableAsToolCommand(tool, keepTopLevel))
+				.map(({ name }) => name),
+		);
 		const tools: AgentTool[] = [];
 		const validToolNames: string[] = [];
 		for (const { name, tool } of selectedTools) {
@@ -1796,9 +1803,11 @@ export class SessionTools {
 		const previousEnabledToolNames = this.#enabledToolNames;
 		const previousEvalBoundNames = this.#evalBoundNames;
 		const previousTransportDemotedNames = this.#transportDemotedNames;
+		const previousKeepTopLevelOnlyNames = this.#keepTopLevelOnlyNames;
 		this.#enabledToolNames = new Set([...validToolNames, ...mountNames, ...evalBound]);
 		this.#evalBoundNames = evalBound;
 		this.#transportDemotedNames = transportDemotedNames;
+		this.#keepTopLevelOnlyNames = keepTopLevelOnlyNames;
 		this.#setMountedNames(mountNames);
 		this.#setActiveToolNames?.(validToolNames);
 
@@ -1881,6 +1890,7 @@ export class SessionTools {
 			this.#enabledToolNames = previousEnabledToolNames;
 			this.#evalBoundNames = previousEvalBoundNames;
 			this.#transportDemotedNames = previousTransportDemotedNames;
+			this.#keepTopLevelOnlyNames = previousKeepTopLevelOnlyNames;
 			throw error;
 		}
 
@@ -1890,6 +1900,7 @@ export class SessionTools {
 			this.#enabledToolNames = previousEnabledToolNames;
 			this.#evalBoundNames = previousEvalBoundNames;
 			this.#transportDemotedNames = previousTransportDemotedNames;
+			this.#keepTopLevelOnlyNames = previousKeepTopLevelOnlyNames;
 			return;
 		}
 
@@ -2785,6 +2796,7 @@ export class SessionTools {
 		mountedToolNames: string[],
 		forcePromptRefresh = false,
 		signal?: AbortSignal,
+		keepTopLevelOnlyNames: readonly string[] = [],
 	): Promise<void> {
 		return this.runToolRegistryMutation(async () => {
 			await this.#applyToolPresentation(
@@ -2792,6 +2804,7 @@ export class SessionTools {
 				new Set(normalizeToolNames(mountedToolNames)),
 				forcePromptRefresh,
 				signal,
+				keepTopLevelOnlyNames,
 			);
 		}, signal);
 	}
@@ -2801,6 +2814,7 @@ export class SessionTools {
 		nonMCPToolNames: string[],
 		nonMCPMountedToolNames: string[],
 		registeredToolNames: readonly string[],
+		keepTopLevelOnlyNames: readonly string[] = [],
 	): Promise<void> {
 		return this.runToolRegistryMutation(async () => {
 			const registered = new Set(registeredToolNames);
@@ -2815,8 +2829,16 @@ export class SessionTools {
 					...currentMountedMCPToolNames,
 					...this.getMountedToolCommandNames().filter(isLateNonBuiltIn),
 				],
+				false,
+				undefined,
+				keepTopLevelOnlyNames,
 			);
 		});
+	}
+
+	/** Mountable names kept top-level by `tools.commandKeepTopLevel` as of the last presentation apply. */
+	getKeepTopLevelOnlyToolNames(): string[] {
+		return [...this.#keepTopLevelOnlyNames];
 	}
 
 	/**
@@ -2830,11 +2852,16 @@ export class SessionTools {
 		mounted: ReadonlySet<string>,
 		forcePromptRefresh = false,
 		signal?: AbortSignal,
+		snapshotKeepTopLevelOnlyNames: readonly string[] = [],
 	): Promise<void> {
 		const previousRuntimeSelectedToolNames = this.#runtimeSelectedToolNames;
 		this.#runtimeSelectedToolNames = new Set(
 			normalized.filter(
-				name => !mounted.has(name) && !this.#transportDemotedNames.has(name) && !this.#isKeepTopLevelOnly(name),
+				name =>
+					!mounted.has(name) &&
+					!this.#transportDemotedNames.has(name) &&
+					!this.#keepTopLevelOnlyNames.has(name) &&
+					!snapshotKeepTopLevelOnlyNames.includes(name),
 			),
 		);
 		try {
@@ -2843,14 +2870,6 @@ export class SessionTools {
 			this.#runtimeSelectedToolNames = previousRuntimeSelectedToolNames;
 			throw error;
 		}
-	}
-
-	/** Mountable under the default partition, but kept top-level by `tools.commandKeepTopLevel`. */
-	#isKeepTopLevelOnly(name: string): boolean {
-		const tool = this.#toolRegistry.get(name);
-		if (!tool) return false;
-		const keepTopLevel = new Set(cfgToolsCommandKeepTopLevel.get(this.#host.settings));
-		return isMountableAsToolCommand(tool) && !isMountableAsToolCommand(tool, keepTopLevel);
 	}
 
 	/** Replaces memory-backend tools while preserving unrelated selections. */
