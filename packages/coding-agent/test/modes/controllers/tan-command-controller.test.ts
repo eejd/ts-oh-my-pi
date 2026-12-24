@@ -71,6 +71,7 @@ function createCloneStub(overrides: CloneOptions = {}) {
 		getActiveToolNames: vi.fn(() => activeToolNames),
 		getEnabledToolNames: vi.fn(() => overrides.enabledToolNames ?? activeToolNames),
 		getMountedToolCommandNames: vi.fn(() => overrides.mountedToolNames ?? []),
+		getKeepTopLevelOnlyToolNames: vi.fn(() => [] as string[]),
 		setActiveToolPresentation: vi.fn(async () => {}),
 		subscribe: vi.fn((next: (event: TanSessionEvent) => void) => {
 			listeners.add(next);
@@ -147,6 +148,7 @@ function createContext(overrides: ContextOptions = {}) {
 		getActiveToolNames: vi.fn(() => activeToolNames),
 		getEnabledToolNames: vi.fn(() => overrides.enabledToolNames ?? activeToolNames),
 		getMountedToolCommandNames: vi.fn(() => []),
+		getKeepTopLevelOnlyToolNames: vi.fn(() => [] as string[]),
 		modelRegistry: { authStorage: { marker: "auth" } },
 		preparedExtensions: overrides.preparedExtensions,
 		effectiveExtensionRoots: overrides.effectiveExtensionRoots,
@@ -496,6 +498,7 @@ describe("TanCommandController", () => {
 			task: "park me",
 			tools: ["read", "bash"],
 			mountedTools: [],
+			keepTopLevelOnlyTools: [],
 		});
 		// Parked (not unregistered) before dispose; the hub reads its transcript from the session file.
 		expect(setStatus).toHaveBeenCalledWith(tan.harness.agentId, "parked");

@@ -162,6 +162,7 @@ export class TanCommandController {
 		const toolNames = session.getEnabledToolNames();
 		const activeToolNames = session.getActiveToolNames();
 		const mountedToolNames = session.getMountedToolCommandNames();
+		const keepTopLevelOnlyToolNames = session.getKeepTopLevelOnlyToolNames();
 		const hasEditTool = session.hasEditTool;
 		// The clone renders its tools headless; it sends the owner's wording to keep the owner's cached prefix.
 		const ownerTools = session.agent.normalizedTools();
@@ -268,6 +269,7 @@ export class TanCommandController {
 								systemPrompt,
 								toolNames,
 								mountedToolNames,
+								keepTopLevelOnlyToolNames,
 								advertiseHeadlessAsk: activeToolNames.includes("ask"),
 								advertiseVibeTools: VIBE_TOOL_NAMES.some(name => toolNames.includes(name)),
 								hasEditTool,
@@ -304,7 +306,13 @@ export class TanCommandController {
 								parentMnemopiSessionState,
 							});
 							clone = created.session;
-							await clone.setActiveToolPresentation(toolNames, mountedToolNames);
+							await clone.setActiveToolPresentation(
+								toolNames,
+								mountedToolNames,
+								false,
+								undefined,
+								keepTopLevelOnlyToolNames,
+							);
 						} catch (error) {
 							mcpFollower?.dispose();
 							throw error;
@@ -316,6 +324,7 @@ export class TanCommandController {
 							task: trimmedWork,
 							tools: clone.getEnabledToolNames(),
 							mountedTools: clone.getMountedToolCommandNames(),
+							keepTopLevelOnlyTools: clone.getKeepTopLevelOnlyToolNames(),
 						});
 						const abortClone = () => {
 							void clone?.abort();

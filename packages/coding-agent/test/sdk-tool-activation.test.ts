@@ -1367,6 +1367,7 @@ describe("createAgentSession defaultInactive tool activation", () => {
 			settings,
 			customTools: [mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })],
 			toolNames: ["bash", name],
+			keepTopLevelOnlyToolNames: [name],
 		});
 		expect(session.getActiveToolNames()).toContain(name);
 
@@ -1386,6 +1387,7 @@ describe("createAgentSession defaultInactive tool activation", () => {
 			settings,
 			customTools: [mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })],
 			toolNames: ["bash", name],
+			keepTopLevelOnlyToolNames: [name],
 			mountedToolNames: [],
 		});
 		expect(session.getActiveToolNames()).toContain(name);
@@ -1394,6 +1396,47 @@ describe("createAgentSession defaultInactive tool activation", () => {
 		await session.reconcileBuiltinTools();
 		expect(session.getActiveToolNames()).not.toContain(name);
 		expect(session.getMountedToolCommandNames()).toContain(name);
+	});
+
+	it("keeps a deliberate toolNames pin on a kept tool when the keep setting clears after creation", async () => {
+		const name = "mcp__codegraph_explore";
+		const settings = Settings.isolated();
+		cfgToolsCommands.set(settings, true);
+		cfgToolsCommandKeepTopLevel.set(settings, [name]);
+		grantAuth("openai");
+		const session = await open({
+			settings,
+			customTools: [mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })],
+			toolNames: ["bash", name],
+			mountedToolNames: [],
+		});
+		expect(session.getActiveToolNames()).toContain(name);
+
+		cfgToolsCommandKeepTopLevel.set(settings, []);
+		await session.reconcileBuiltinTools();
+		expect(session.getActiveToolNames()).toContain(name);
+	});
+
+	it("keeps a runtime pin reselected while the tool is also kept top-level", async () => {
+		const name = "mcp__codegraph_explore";
+		const settings = Settings.isolated();
+		cfgToolsCommands.set(settings, true);
+		grantAuth("openai");
+		const session = await open({
+			settings,
+			customTools: [mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })],
+		});
+		await session.setActiveToolPresentation(["bash", name], [], false);
+		expect(session.getActiveToolNames()).toContain(name);
+
+		cfgToolsCommandKeepTopLevel.set(settings, [name]);
+		await session.reconcileBuiltinTools();
+		expect(session.getActiveToolNames()).toContain(name);
+
+		await session.setActiveToolPresentation(["bash", name], [], false);
+		cfgToolsCommandKeepTopLevel.set(settings, []);
+		await session.reconcileBuiltinTools();
+		expect(session.getActiveToolNames()).toContain(name);
 	});
 
 	it("keeps a kept tool unpinned when it is registered after startup", async () => {

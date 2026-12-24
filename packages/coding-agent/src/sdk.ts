@@ -991,6 +991,8 @@ export interface CreateAgentSessionOptions {
 	toolNames?: string[];
 	/** Names from `toolNames` that a fork inherits as tool commands rather than explicit top-level tools. */
 	mountedToolNames?: string[];
+	/** Names from `mountedToolNames` whose top-level presentation came only from `tools.commandKeepTopLevel`; never pinned. */
+	keepTopLevelOnlyToolNames?: string[];
 	/** Limit the session to explicitly supplied tool names, without discovered extras. */
 	restrictToolNames?: boolean;
 	/** Registry ceiling and verified MCP origins for an exact role. */
@@ -4964,12 +4966,12 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			? new Set(explicitlyRequestedToolNames)
 			: undefined;
 		const inheritedMountedNames = options.mountedToolNames && new Set(options.mountedToolNames);
-		// A kept name stays top-level by setting, never by pin: a pin would hold it top-level after the setting clears.
-		const keepTopLevelNames = new Set(cfgToolsCommandKeepTopLevel.get(settings));
+		// Only names a caller marks keep-only (tan clone, revive) skip pinning; a deliberate `toolNames` pin on a kept name is kept.
+		const keepOnlyNames = new Set(options.keepTopLevelOnlyToolNames);
 		const presentationPinnedToolNames = explicitlyRequestedToolNames
 			? new Set(
 					explicitlyRequestedToolNames.filter(
-						name => inheritedMountedNames?.has(name) !== true && !keepTopLevelNames.has(name),
+						name => inheritedMountedNames?.has(name) !== true && !keepOnlyNames.has(name),
 					),
 				)
 			: undefined;

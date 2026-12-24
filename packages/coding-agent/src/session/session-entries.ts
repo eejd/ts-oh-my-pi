@@ -397,6 +397,8 @@ export interface PersistedSessionInit {
 	tools: string[];
 	/** Names in `tools` presented as tool commands instead of top-level tools (absent from older files). */
 	mountedTools?: string[];
+	/** Names in `mountedTools` kept top-level only by `tools.commandKeepTopLevel` at spawn; revival must not pin them (absent from older files). */
+	keepTopLevelOnlyTools?: string[];
 	/** Agent definition name (for example `scout` or `reviewer`). */
 	agent?: string;
 	/** Semantic model role declared by the agent, retained even after concrete model resolution. */
