@@ -991,7 +991,7 @@ export interface CreateAgentSessionOptions {
 	toolNames?: string[];
 	/** Names from `toolNames` that a fork inherits as tool commands rather than explicit top-level tools. */
 	mountedToolNames?: string[];
-	/** Names from `mountedToolNames` whose top-level presentation came only from `tools.commandKeepTopLevel`; never pinned. */
+	/** Names from `toolNames` whose top-level presentation came only from `tools.commandKeepTopLevel`; never pinned. */
 	keepTopLevelOnlyToolNames?: string[];
 	/** Limit the session to explicitly supplied tool names, without discovered extras. */
 	restrictToolNames?: boolean;

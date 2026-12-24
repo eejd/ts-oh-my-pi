@@ -2842,9 +2842,11 @@ export class SessionTools {
 		});
 	}
 
-	/** Mountable names kept top-level by `tools.commandKeepTopLevel` as of the last presentation apply. */
+	/** Names top-level only because of `tools.commandKeepTopLevel`; a deliberately pinned name is not one. */
 	getKeepTopLevelOnlyToolNames(): string[] {
-		return [...this.#keepTopLevelOnlyNames];
+		return [...this.#keepTopLevelOnlyNames].filter(
+			name => !this.#presentationPinnedToolNames?.has(name) && !this.#runtimeSelectedToolNames?.has(name),
+		);
 	}
 
 	/**

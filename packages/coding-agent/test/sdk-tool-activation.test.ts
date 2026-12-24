@@ -1439,6 +1439,24 @@ describe("createAgentSession defaultInactive tool activation", () => {
 		expect(session.getActiveToolNames()).toContain(name);
 	});
 
+	it("does not report a deliberately pinned tool as keep-only", async () => {
+		const name = "mcp__codegraph_explore";
+		const settings = Settings.isolated();
+		cfgToolsCommands.set(settings, true);
+		cfgToolsCommandKeepTopLevel.set(settings, [name]);
+		grantAuth("openai");
+		const session = await open({
+			settings,
+			toolNames: ["bash", name],
+			customTools: [mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })],
+		});
+
+		await session.reconcileBuiltinTools();
+
+		expect(session.getActiveToolNames()).toContain(name);
+		expect(session.getKeepTopLevelOnlyToolNames()).not.toContain(name);
+	});
+
 	it("keeps a kept tool unpinned when it is registered after startup", async () => {
 		const name = "mcp__codegraph_explore";
 		const settings = Settings.isolated();
