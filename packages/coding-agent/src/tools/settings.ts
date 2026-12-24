@@ -1535,7 +1535,7 @@ export const cfgToolsLookupGuidance = register({
 		group: "Discovery & MCP",
 		label: "Code Lookup Guidance",
 		description:
-			"`codegraph-first` tells the model to use the code index before the language server for callers and impact; `default` keeps the stock guidance.",
+			"`codegraph-first` tells the model to use the code index before the language server for callers and impact; applies only while the `lsp` tool is selected. `default` keeps the stock guidance.",
 	},
 });
 

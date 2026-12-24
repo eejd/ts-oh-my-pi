@@ -29,7 +29,7 @@ import {
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { cfgExternalThinking } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { cfgToolsCommands } from "@oh-my-pi/pi-coding-agent/tools/settings";
+import { cfgToolsCommandKeepTopLevel, cfgToolsCommands } from "@oh-my-pi/pi-coding-agent/tools/settings";
 import { VIBE_TOOL_NAMES } from "@oh-my-pi/pi-coding-agent/tools/vibe";
 import { resetYieldTurnState } from "@oh-my-pi/pi-coding-agent/tools/yield";
 import { logger, removeSyncWithRetries, Snowflake, untilAborted } from "@oh-my-pi/pi-utils";
@@ -1276,6 +1276,60 @@ describe("createAgentSession defaultInactive tool activation", () => {
 		const result = await runToolCall(session, name, {});
 		expect(result?.isError).toBeFalsy();
 		expect(JSON.stringify(result?.content)).toContain(name);
+	});
+
+	it("mounts a reselected tool as a command again once the keep setting is cleared", async () => {
+		const name = "mcp__codegraph_explore";
+		const settings = Settings.isolated();
+		cfgToolsCommands.set(settings, true);
+		cfgToolsCommandKeepTopLevel.set(settings, [name]);
+		grantAuth("openai");
+		const session = await open({ settings });
+		await session.refreshMCPTools([mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })]);
+		await session.setActiveToolsByName(["bash", name]);
+		expect(session.getActiveToolNames()).toContain(name);
+		expect(session.getMountedToolCommandNames()).not.toContain(name);
+
+		cfgToolsCommandKeepTopLevel.set(settings, []);
+		await session.reconcileBuiltinTools();
+		expect(session.getActiveToolNames()).not.toContain(name);
+		expect(session.getMountedToolCommandNames()).toContain(name);
+	});
+
+	it("keeps a configured MCP tool top-level while other MCP tools become eval namespaces", async () => {
+		const kept = "mcp__codegraph_explore";
+		const bound = "mcp__codegraph_status";
+		const settings = Settings.isolated({
+			"tools.commandKeepTopLevel": [kept],
+			"mcp.evalNamespaces": true,
+		});
+		cfgToolsCommands.set(settings, true);
+		grantAuth("openai");
+		const session = await open({ settings });
+		await session.refreshMCPTools([
+			mcpDef(kept, "codegraph", "codegraph_explore", { loadMode: "discoverable" }),
+			mcpDef(bound, "codegraph", "codegraph_status", { loadMode: "discoverable" }),
+		]);
+		expect(session.getActiveToolNames()).toContain("eval");
+		expect(session.getActiveToolNames()).toContain(kept);
+		expect(session.getActiveToolNames()).not.toContain(bound);
+	});
+
+	it("never activates a kept tool that is disabled by default", async () => {
+		const name = "mcp__codegraph_explore";
+		const settings = Settings.isolated({ "tools.commandKeepTopLevel": [name] });
+		cfgToolsCommands.set(settings, true);
+		grantAuth("openai");
+		const session = await open({
+			settings,
+			extensions: [
+				staticExt(
+					mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable", defaultInactive: true }),
+				),
+			],
+		});
+		expect(session.getActiveToolNames()).not.toContain(name);
+		expect(session.getMountedToolCommandNames()).not.toContain(name);
 	});
 
 	it("routes a Claude Code MCP spelling when no toolCommands state exists", async () => {

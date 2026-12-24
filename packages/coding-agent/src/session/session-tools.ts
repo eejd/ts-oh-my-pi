@@ -1756,12 +1756,15 @@ export class SessionTools {
 			this.#presentationPinnedToolNames?.has(name) === true || this.#runtimeSelectedToolNames?.has(name) === true;
 		// The setting, not a pin, decides MCP presentation: eval namespaces replace
 		// both surfaces whenever `eval` (essential, so never mounted) is selected.
+		// A `tools.commandKeepTopLevel` name stays top-level, so it is never eval-bound.
+		const keepTopLevel = new Set(cfgToolsCommandKeepTopLevel.get(this.#host.settings));
 		const evalBound = new Set(
 			this.#bindsMcpToEval?.() === true && selectedTools.some(({ name }) => name === "eval")
-				? selectedTools.filter(({ tool }) => isEvalNamespaceTool(tool)).map(({ name }) => name)
+				? selectedTools
+						.filter(({ name, tool }) => isEvalNamespaceTool(tool) && !keepTopLevel.has(name))
+						.map(({ name }) => name)
 				: [],
 		);
-		const keepTopLevel = new Set(cfgToolsCommandKeepTopLevel.get(this.#host.settings));
 		const mountEligible = selectedTools.filter(
 			({ name, tool }) =>
 				this.#toolCommands !== undefined &&
@@ -2830,7 +2833,9 @@ export class SessionTools {
 	): Promise<void> {
 		const previousRuntimeSelectedToolNames = this.#runtimeSelectedToolNames;
 		this.#runtimeSelectedToolNames = new Set(
-			normalized.filter(name => !mounted.has(name) && !this.#transportDemotedNames.has(name)),
+			normalized.filter(
+				name => !mounted.has(name) && !this.#transportDemotedNames.has(name) && !this.#isKeepTopLevelOnly(name),
+			),
 		);
 		try {
 			await this.#applyActiveToolsByName(normalized, forcePromptRefresh, signal);
@@ -2838,6 +2843,14 @@ export class SessionTools {
 			this.#runtimeSelectedToolNames = previousRuntimeSelectedToolNames;
 			throw error;
 		}
+	}
+
+	/** Mountable under the default partition, but kept top-level by `tools.commandKeepTopLevel`. */
+	#isKeepTopLevelOnly(name: string): boolean {
+		const tool = this.#toolRegistry.get(name);
+		if (!tool) return false;
+		const keepTopLevel = new Set(cfgToolsCommandKeepTopLevel.get(this.#host.settings));
+		return isMountableAsToolCommand(tool) && !isMountableAsToolCommand(tool, keepTopLevel);
 	}
 
 	/** Replaces memory-backend tools while preserving unrelated selections. */

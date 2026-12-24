@@ -5029,8 +5029,12 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 
 		// `mcp.evalNamespaces`: with `eval` top-level, MCP tools present only as eval
 		// namespace methods (same rule as `SessionTools` applies on every later change).
+		// A `tools.commandKeepTopLevel` name stays top-level, so it is never eval-bound.
+		const keepTopLevel = new Set(cfgToolsCommandKeepTopLevel.get(settings));
 		if (bindsMcpToEval() && initialToolNames.includes("eval")) {
-			initialEvalBoundToolNames = initialToolNames.filter(name => isEvalNamespaceTool(toolRegistry.get(name)));
+			initialEvalBoundToolNames = initialToolNames.filter(
+				name => isEvalNamespaceTool(toolRegistry.get(name)) && !keepTopLevel.has(name),
+			);
 			const evalBound = new Set(initialEvalBoundToolNames);
 			initialToolNames = initialToolNames.filter(name => !evalBound.has(name));
 		}
@@ -5041,7 +5045,6 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		const commandTransportActive =
 			toolSession.toolCommands !== undefined && commandHostAvailable() && initialToolNames.includes("bash");
 		if (toolSession.toolCommands) {
-			const keepTopLevel = new Set(cfgToolsCommandKeepTopLevel.get(settings));
 			const topLevelToolNames: string[] = [];
 			const mountedNames: string[] = [];
 			for (const name of initialToolNames) {
