@@ -4964,10 +4964,15 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			? new Set(explicitlyRequestedToolNames)
 			: undefined;
 		const inheritedMountedNames = options.mountedToolNames && new Set(options.mountedToolNames);
-		const presentationPinnedToolNames =
-			explicitlyRequestedToolNames && inheritedMountedNames
-				? new Set(explicitlyRequestedToolNames.filter(name => !inheritedMountedNames.has(name)))
-				: explicitlyRequestedToolNameSet;
+		// A kept name stays top-level by setting, never by pin: a pin would hold it top-level after the setting clears.
+		const keepTopLevelNames = new Set(cfgToolsCommandKeepTopLevel.get(settings));
+		const presentationPinnedToolNames = explicitlyRequestedToolNames
+			? new Set(
+					explicitlyRequestedToolNames.filter(
+						name => inheritedMountedNames?.has(name) !== true && !keepTopLevelNames.has(name),
+					),
+				)
+			: undefined;
 		// Special tools are never requested: their presentation follows the command
 		// transport and whether each has something to act on (see below).
 		const initialRequestedActiveToolNames = (

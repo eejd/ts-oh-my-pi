@@ -2868,7 +2868,8 @@ export class SessionTools {
 					!mounted.has(name) &&
 					!this.#transportDemotedNames.has(name) &&
 					!this.#keepTopLevelOnlyNames.has(name) &&
-					!liveKeepTopLevel.has(name) &&
+					// A pin the tool already held survives a reselect that precedes the reconcile after a setting change.
+					(!liveKeepTopLevel.has(name) || previousRuntimeSelectedToolNames?.has(name) === true) &&
 					!snapshotKeepTopLevelOnlyNames.includes(name),
 			),
 		);

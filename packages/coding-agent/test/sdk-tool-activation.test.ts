@@ -1322,8 +1322,10 @@ describe("createAgentSession defaultInactive tool activation", () => {
 		cfgToolsCommands.set(settings, true);
 		cfgToolsCommandKeepTopLevel.set(settings, [name]);
 		grantAuth("openai");
-		const session = await open({ settings });
-		await session.refreshMCPTools([mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })]);
+		const session = await open({
+			settings,
+			customTools: [mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })],
+		});
 		await session.setActiveToolsByName(["bash", name]);
 		const snapshotActive = session.getActiveToolNames();
 		const snapshotMounted = session.getMountedToolCommandNames();
@@ -1348,9 +1350,31 @@ describe("createAgentSession defaultInactive tool activation", () => {
 		cfgToolsCommands.set(settings, true);
 		cfgToolsCommandKeepTopLevel.set(settings, [name]);
 		grantAuth("openai");
-		const session = await open({ settings });
-		await session.refreshMCPTools([mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })]);
-		await session.setActiveToolsByName(["bash", name]);
+		const session = await open({
+			settings,
+			customTools: [mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })],
+			toolNames: ["bash", name],
+		});
+		expect(session.getActiveToolNames()).toContain(name);
+
+		cfgToolsCommandKeepTopLevel.set(settings, []);
+		await session.reconcileBuiltinTools();
+		expect(session.getActiveToolNames()).not.toContain(name);
+		expect(session.getMountedToolCommandNames()).toContain(name);
+	});
+
+	it("does not pin a kept tool in a /tan-style clone created from its presentation", async () => {
+		const name = "mcp__codegraph_explore";
+		const settings = Settings.isolated();
+		cfgToolsCommands.set(settings, true);
+		cfgToolsCommandKeepTopLevel.set(settings, [name]);
+		grantAuth("openai");
+		const session = await open({
+			settings,
+			customTools: [mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })],
+			toolNames: ["bash", name],
+			mountedToolNames: [],
+		});
 		expect(session.getActiveToolNames()).toContain(name);
 
 		cfgToolsCommandKeepTopLevel.set(settings, []);
@@ -1365,9 +1389,18 @@ describe("createAgentSession defaultInactive tool activation", () => {
 		cfgToolsCommands.set(settings, true);
 		cfgToolsCommandKeepTopLevel.set(settings, [name]);
 		grantAuth("openai");
-		const session = await open({ settings });
+		let api: Parameters<ExtensionFactory>[0] | undefined;
+		const session = await open({
+			settings,
+			extensions: [
+				pi => {
+					api = pi;
+				},
+			],
+		});
 		await session.setActiveToolsByName(["bash"]);
-		await session.refreshMCPTools([mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })]);
+		api?.registerTool(mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" }));
+		await session.reconcileBuiltinTools();
 		expect(session.getActiveToolNames()).toContain(name);
 
 		cfgToolsCommandKeepTopLevel.set(settings, []);
@@ -1382,8 +1415,10 @@ describe("createAgentSession defaultInactive tool activation", () => {
 		cfgToolsCommands.set(settings, true);
 		cfgToolsCommandKeepTopLevel.set(settings, [name]);
 		grantAuth("openai");
-		const session = await open({ settings });
-		await session.refreshMCPTools([mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })]);
+		const session = await open({
+			settings,
+			customTools: [mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })],
+		});
 		await session.setActiveToolsByName(["bash", name]);
 		await session.setActiveToolsByName(["bash"]);
 		await session.setActiveToolsByName(["bash", name]);
@@ -1393,6 +1428,26 @@ describe("createAgentSession defaultInactive tool activation", () => {
 		await session.reconcileBuiltinTools();
 		expect(session.getActiveToolNames()).not.toContain(name);
 		expect(session.getMountedToolCommandNames()).toContain(name);
+	});
+
+	it("keeps a deliberate runtime pin through a reselect that precedes the reconcile after a setting change", async () => {
+		const name = "mcp__codegraph_explore";
+		const settings = Settings.isolated();
+		cfgToolsCommands.set(settings, true);
+		grantAuth("openai");
+		const session = await open({
+			settings,
+			customTools: [mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })],
+		});
+		expect(session.getMountedToolCommandNames()).toContain(name);
+		await session.setActiveToolPresentation(["bash", name], [], false);
+		expect(session.getActiveToolNames()).toContain(name);
+
+		cfgToolsCommandKeepTopLevel.set(settings, [name]);
+		await session.setActiveToolsByName(["bash", name]);
+		cfgToolsCommandKeepTopLevel.set(settings, []);
+		await session.reconcileBuiltinTools();
+		expect(session.getActiveToolNames()).toContain(name);
 	});
 
 	it("keeps a configured MCP tool top-level while other MCP tools become eval namespaces", async () => {
