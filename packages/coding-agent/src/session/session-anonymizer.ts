@@ -351,7 +351,7 @@ const FIELD_RULES: Record<string, Rule> = {
 	]),
 	...fields("label", ["title", "previousTitle", "label", "injectedRules", "intent", "emoji", "nf"]),
 	...fields("error", ["errorMessage", "explanation", "errorClassificationMessage", "upstreamError"]),
-	...fields("tool", ["toolName", "tools", "mountedTools", "declared", "deferred", "active"]),
+	...fields("tool", ["toolName", "tools", "mountedTools", "keepTopLevelOnlyTools", "declared", "deferred", "active"]),
 	name: "name",
 	customType: "customType",
 	inputTransformations: "transforms",

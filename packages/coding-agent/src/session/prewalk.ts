@@ -123,11 +123,13 @@ export interface PrewalkCoordinatorHost {
 		nonMCPToolNames: string[],
 		nonMCPMountedToolNames: string[],
 		registeredToolNames: readonly string[],
+		keepTopLevelOnlyNames: readonly string[],
 	): Promise<void>;
 	getAllToolNames(): string[];
 	getActiveToolNames(): string[];
 	getEnabledToolNames(): string[];
 	getMountedToolCommandNames(): string[];
+	getKeepTopLevelOnlyToolNames(): string[];
 	hasBuiltInTool(name: string): boolean;
 	getPlanModeState(): PlanModeState | undefined;
 	setPlanModeState(state: PlanModeState | undefined): void;
@@ -167,7 +169,9 @@ export class PrewalkCoordinator {
 	#continuePending = false;
 	#todoSeen = false;
 	#planYolo: PlanYolo | undefined;
-	#planYoloPreviousNonMCPPresentation: { enabled: string[]; mounted: string[]; registered: string[] } | undefined;
+	#planYoloPreviousNonMCPPresentation:
+		| { enabled: string[]; mounted: string[]; registered: string[]; keepTopLevelOnly: string[] }
+		| undefined;
 	#planYoloArmed = false;
 	#handoff: PrewalkHandoff | undefined;
 	#selectionEpoch = 0;
@@ -750,6 +754,7 @@ export class PrewalkCoordinator {
 		const previousEnabledTools = this.#host.getEnabledToolNames();
 		const previousMountedTools = this.#host.getMountedToolCommandNames();
 		const previousRegisteredTools = this.#host.getAllToolNames();
+		const previousKeepTopLevelOnlyTools = this.#host.getKeepTopLevelOnlyToolNames();
 		const previousPlanModeState = this.#host.getPlanModeState();
 		const planModeState: PlanModeState = {
 			enabled: true,
@@ -778,6 +783,7 @@ export class PrewalkCoordinator {
 			enabled: previousEnabledTools.filter(name => !isMCPToolName(name)),
 			mounted: previousMountedTools.filter(name => !isMCPToolName(name)),
 			registered: previousRegisteredTools,
+			keepTopLevelOnly: previousKeepTopLevelOnlyTools,
 		};
 		this.#host.setPlanProposalHandler(title => this.#finalizePlanYoloProposal(title));
 	}
@@ -863,6 +869,7 @@ export class PrewalkCoordinator {
 					previousPresentation.enabled,
 					previousPresentation.mounted,
 					previousPresentation.registered,
+					previousPresentation.keepTopLevelOnly,
 				);
 			}
 		} catch (error) {

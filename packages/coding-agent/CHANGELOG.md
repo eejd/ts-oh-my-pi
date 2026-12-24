@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added `tools.commandKeepTopLevel` to keep named tools top-level instead of mounting them as bash commands, and `tools.lookupGuidance: codegraph-first` to direct code lookups to the CodeGraph index first ([#1615](https://github.com/can1357/oh-my-pi/issues/1615))
+
 ## [19.4.3] - 2026-12-04
 
 ### Added

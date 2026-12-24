@@ -2638,12 +2638,23 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				),
 			setThinkingLevel: level => this.#models.setThinkingLevel(level),
 			setActiveToolsByName: names => this.setActiveToolsByName(names),
-			restoreNonMCPToolPresentation: (nonMCPToolNames, nonMCPMountedToolNames, registeredToolNames) =>
-				this.restoreNonMCPToolPresentation(nonMCPToolNames, nonMCPMountedToolNames, registeredToolNames),
+			restoreNonMCPToolPresentation: (
+				nonMCPToolNames,
+				nonMCPMountedToolNames,
+				registeredToolNames,
+				keepTopLevelOnly,
+			) =>
+				this.restoreNonMCPToolPresentation(
+					nonMCPToolNames,
+					nonMCPMountedToolNames,
+					registeredToolNames,
+					keepTopLevelOnly,
+				),
 			getAllToolNames: () => this.getAllToolNames(),
 			getActiveToolNames: () => this.getActiveToolNames(),
 			getEnabledToolNames: () => this.getEnabledToolNames(),
 			getMountedToolCommandNames: () => this.getMountedToolCommandNames(),
+			getKeepTopLevelOnlyToolNames: () => this.getKeepTopLevelOnlyToolNames(),
 			hasBuiltInTool: name => this.hasBuiltInTool(name),
 			getPlanModeState: () => this.getPlanModeState(),
 			setPlanModeState: state => this.setPlanModeState(state),
@@ -8477,6 +8488,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return this.#tools.getMountedToolCommandNames();
 	}
 
+	/** Names kept top-level by `tools.commandKeepTopLevel` as of the last presentation apply. */
+	getKeepTopLevelOnlyToolNames(): string[] {
+		return this.#tools.getKeepTopLevelOnlyToolNames();
+	}
+
 	/** Whether the edit tool is registered in this session. */
 	get hasEditTool(): boolean {
 		return this.#tools.hasEditTool;
@@ -8661,8 +8677,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		mountedToolNames: string[],
 		forcePromptRefresh = false,
 		signal?: AbortSignal,
+		keepTopLevelOnlyNames: readonly string[] = [],
 	): Promise<void> {
-		return this.#tools.setActiveToolPresentation(toolNames, mountedToolNames, forcePromptRefresh, signal);
+		return this.#tools.setActiveToolPresentation(
+			toolNames,
+			mountedToolNames,
+			forcePromptRefresh,
+			signal,
+			keepTopLevelOnlyNames,
+		);
 	}
 
 	/** Restores a non-MCP presentation snapshot plus the MCP selection and non-built-in tools registered after it. */
@@ -8670,8 +8693,14 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		nonMCPToolNames: string[],
 		nonMCPMountedToolNames: string[],
 		registeredToolNames: readonly string[],
+		keepTopLevelOnlyNames: readonly string[] = [],
 	): Promise<void> {
-		return this.#tools.restoreNonMCPToolPresentation(nonMCPToolNames, nonMCPMountedToolNames, registeredToolNames);
+		return this.#tools.restoreNonMCPToolPresentation(
+			nonMCPToolNames,
+			nonMCPMountedToolNames,
+			registeredToolNames,
+			keepTopLevelOnlyNames,
+		);
 	}
 
 	/** Current enabled eval prelude definitions. */

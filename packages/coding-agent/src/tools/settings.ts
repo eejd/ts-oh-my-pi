@@ -1512,6 +1512,33 @@ export const cfgToolsCommandNotices = register({
 	},
 });
 
+export const cfgToolsCommandKeepTopLevel = register({
+	id: "tools.commandKeepTopLevel",
+	type: "array",
+	default: EMPTY_STRING_ARRAY,
+	ui: {
+		tab: "tools",
+		group: "Discovery & MCP",
+		label: "Tool Command Keep Top-Level",
+		description:
+			"Canonical tool names kept top-level while tool commands are active, for example mcp__codegraph_explore. Names that are hidden, denied or not present stay inactive.",
+	},
+});
+
+export const cfgToolsLookupGuidance = register({
+	id: "tools.lookupGuidance",
+	type: "enum",
+	values: ["codegraph-first", "default"] as const,
+	default: "default",
+	ui: {
+		tab: "tools",
+		group: "Discovery & MCP",
+		label: "Code Lookup Guidance",
+		description:
+			"`codegraph-first` tells the model to use the code index before the language server for callers and impact; applies only while the `lsp` tool is selected. `default` keeps the stock guidance.",
+	},
+});
+
 export const cfgDevAutoqa = register({
 	id: "dev.autoqa",
 	type: "boolean",
@@ -1598,4 +1625,5 @@ export const cfgSessionToolGates = combine({
 	generateImage: cfgGenerateImageEnabled,
 	speechgen: cfgSpeechgenEnabled,
 	toolCommands: cfgToolsCommands,
+	commandKeepTopLevel: cfgToolsCommandKeepTopLevel,
 });

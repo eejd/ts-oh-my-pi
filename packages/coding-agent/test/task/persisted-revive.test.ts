@@ -154,6 +154,9 @@ function createRevivedSession(activeToolNames: string[][], extensionRunner?: unk
 		setActiveToolsByName: async (names: string[]) => {
 			activeToolNames.push(names);
 		},
+		setActiveToolPresentation: async (names: string[]) => {
+			activeToolNames.push(names);
+		},
 		subscribe: () => () => {},
 		setIrcWakeTurnObserver: (next: IrcWakeObserver | undefined) => {
 			observer = next;
@@ -513,6 +516,15 @@ describe("persisted subagent revival", () => {
 		expect([options?.mcpManager, options?.customTools, options?.mcpTools]).toEqual([undefined, undefined, undefined]);
 		expect(hostileMcpGetTools).not.toHaveBeenCalled();
 		expect(created.activeToolNames).toEqual([["read", "yield"]]);
+	});
+
+	it("hands the keep-only snapshot to presentation on revive when the keep setting cleared while parked", async () => {
+		const name = "mcp__codegraph_explore";
+		const presentation = vi.fn(async (..._args: unknown[]) => {});
+		const created = stubCreate(() => ({ setActiveToolPresentation: presentation }));
+		await revivePersisted({ tools: ["read", name, "yield"], keepTopLevelOnlyTools: [name] });
+		expect(created.options?.keepTopLevelOnlyToolNames).toEqual([name]);
+		expect(presentation.mock.calls.at(-1)?.[4]).toEqual([name]);
 	});
 
 	it("preserves explicitly writable cold-revival contracts", async () => {

@@ -103,6 +103,7 @@ import {
 	cfgSecurityEnabled,
 	cfgTodoEnabled,
 	cfgToolsCommands,
+	cfgToolsCommandKeepTopLevel,
 	cfgWebSearchEnabled,
 } from "./settings";
 import { cfgAutolearnEnabled } from "../autolearn/settings";
@@ -986,10 +987,12 @@ export async function createTools(
 	let presentedSpecialTool = false;
 	if (toolCommandsEnabled) {
 		const mountBuiltinTools = requestedTools === undefined;
+		const keepTopLevel = new Set(cfgToolsCommandKeepTopLevel.get(session.settings));
 		const mountedNames = new Set<string>();
 		const kept: Tool[] = [];
 		for (const tool of tools) {
-			const mountable = mountBuiltinTools && isMountableAsToolCommand(tool) && tool.name in BUILTIN_TOOLS;
+			const mountable =
+				mountBuiltinTools && isMountableAsToolCommand(tool, keepTopLevel) && tool.name in BUILTIN_TOOLS;
 			if (mountable) mountedNames.add(tool.name);
 			else kept.push(tool);
 		}

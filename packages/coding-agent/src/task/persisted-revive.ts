@@ -508,6 +508,7 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 			// The persisted enabled set includes tool commands: keep them as commands,
 			// or they come back as top-level tools and change the replayed tool list.
 			mountedToolNames: init.mountedTools,
+			keepTopLevelOnlyToolNames: init.keepTopLevelOnlyTools,
 			outputSchema: init.outputSchema,
 			outputSchemaMode: init.outputSchemaMode,
 			restrictToolNames: restrictToolNames || undefined,
@@ -565,7 +566,15 @@ export async function revivePersistedSubagent(spec: PersistedReviveSpec, expecte
 	// Clamp the active set to the persisted list: createAgentSession's
 	// `alwaysInclude` can re-add non-defaultInactive extension/custom tools
 	// the original run didn't carry. Unknown/missing names are ignored.
-	await session.setActiveToolsByName([...revivedToolNamesOf(init), ...session.getMountedToolCommandNames()]);
+	// Keep-only names are passed as a snapshot so they are never pinned top-level after the keep setting clears.
+	const mountedNames = session.getMountedToolCommandNames();
+	await session.setActiveToolPresentation(
+		[...revivedToolNamesOf(init), ...mountedNames],
+		mountedNames,
+		false,
+		undefined,
+		init.keepTopLevelOnlyTools ?? [],
+	);
 	// The yield tool's schema carries the last batch's items; the replayed prefix must match it.
 	if (init.workPoolYieldItems) await session.setWorkPoolYieldItems(init.workPoolYieldItems);
 	// Wire the extension runtime exactly as the live executor does. Without

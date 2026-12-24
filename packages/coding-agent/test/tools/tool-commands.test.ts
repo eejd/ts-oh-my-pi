@@ -90,6 +90,17 @@ it.each([
 	expect(isMountableAsToolCommand({ name, loadMode })).toBe(mounted);
 });
 
+it("keeps a configured name top-level only when it matches exactly", () => {
+	const keepTopLevel = new Set(["mcp__codegraph_explore"]);
+	expect(isMountableAsToolCommand({ name: "mcp__codegraph_explore", loadMode: "discoverable" })).toBe(true);
+	expect(isMountableAsToolCommand({ name: "mcp__codegraph_explore", loadMode: "discoverable" }, keepTopLevel)).toBe(
+		false,
+	);
+	expect(isMountableAsToolCommand({ name: "mcp__codegraph_explore_v2", loadMode: "discoverable" }, keepTopLevel)).toBe(
+		true,
+	);
+});
+
 describe("tool command resolution", () => {
 	it("dispatch reaches mounted and active top-level tools; the mounted lookup only mounted ones", () => {
 		const mounted = queryTool("mounted_tool");

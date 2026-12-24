@@ -429,6 +429,8 @@ import {
 	cfgToolsIntentTracing,
 	cfgToolsMaxTimeout,
 	cfgToolsCommands,
+	cfgToolsCommandKeepTopLevel,
+	cfgToolsLookupGuidance,
 	cfgToolsCommandDocs,
 	cfgToolsCommandInline,
 	cfgSessionToolGates,
@@ -989,6 +991,8 @@ export interface CreateAgentSessionOptions {
 	toolNames?: string[];
 	/** Names from `toolNames` that a fork inherits as tool commands rather than explicit top-level tools. */
 	mountedToolNames?: string[];
+	/** Names from `toolNames` whose top-level presentation came only from `tools.commandKeepTopLevel`; never pinned. */
+	keepTopLevelOnlyToolNames?: string[];
 	/** Limit the session to explicitly supplied tool names, without discovered extras. */
 	restrictToolNames?: boolean;
 	/** Registry ceiling and verified MCP origins for an exact role. */
@@ -1404,6 +1408,8 @@ export interface BuildSystemPromptOptions {
 	securityEnabled?: boolean;
 	/** Eval preludes to advertise; each contributes its `guidance` block. Default: none. */
 	evalPreludes?: readonly Pick<EvalPreludeDefinition, "name" | "guidance">[];
+	/** Lookup guidance for the stock system prompt. Default: "default". */
+	lookupGuidance?: "codegraph-first" | "default";
 }
 
 /**
@@ -1432,6 +1438,7 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 		includeWorkspaceTree: options.includeWorkspaceTree,
 		securityEnabled: options.securityEnabled,
 		evalPreludes: options.evalPreludes,
+		lookupGuidance: options.lookupGuidance,
 		toolNames,
 		tools: promptTools,
 	});
@@ -4845,6 +4852,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				toolCommandDocs: toolCommandPromptDocs
 					? renderToolCommandPromptDocs(toolCommandPromptDocs, routedCatalogNames)
 					: "",
+				lookupGuidance: cfgToolsLookupGuidance.get(settings),
 				resolvedCustomPrompt: options.customSystemPrompt,
 				systemPromptTemplate: options.systemPromptTemplate,
 				modelSystemPromptTemplates: systemPromptTemplatePatterns.get(settings),
@@ -4958,10 +4966,15 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			? new Set(explicitlyRequestedToolNames)
 			: undefined;
 		const inheritedMountedNames = options.mountedToolNames && new Set(options.mountedToolNames);
-		const presentationPinnedToolNames =
-			explicitlyRequestedToolNames && inheritedMountedNames
-				? new Set(explicitlyRequestedToolNames.filter(name => !inheritedMountedNames.has(name)))
-				: explicitlyRequestedToolNameSet;
+		// Only names a caller marks keep-only (tan clone, revive) skip pinning; a deliberate `toolNames` pin on a kept name is kept.
+		const keepOnlyNames = new Set(options.keepTopLevelOnlyToolNames);
+		const presentationPinnedToolNames = explicitlyRequestedToolNames
+			? new Set(
+					explicitlyRequestedToolNames.filter(
+						name => inheritedMountedNames?.has(name) !== true && !keepOnlyNames.has(name),
+					),
+				)
+			: undefined;
 		// Special tools are never requested: their presentation follows the command
 		// transport and whether each has something to act on (see below).
 		const initialRequestedActiveToolNames = (
@@ -5023,8 +5036,12 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 
 		// `mcp.evalNamespaces`: with `eval` top-level, MCP tools present only as eval
 		// namespace methods (same rule as `SessionTools` applies on every later change).
+		// A `tools.commandKeepTopLevel` name stays top-level, so it is never eval-bound.
+		const keepTopLevel = new Set(cfgToolsCommandKeepTopLevel.get(settings));
 		if (bindsMcpToEval() && initialToolNames.includes("eval")) {
-			initialEvalBoundToolNames = initialToolNames.filter(name => isEvalNamespaceTool(toolRegistry.get(name)));
+			initialEvalBoundToolNames = initialToolNames.filter(
+				name => isEvalNamespaceTool(toolRegistry.get(name)) && !keepTopLevel.has(name),
+			);
 			const evalBound = new Set(initialEvalBoundToolNames);
 			initialToolNames = initialToolNames.filter(name => !evalBound.has(name));
 		}
@@ -5040,7 +5057,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			for (const name of initialToolNames) {
 				const tool = toolRegistry.get(name);
 				const explicitlyRequested = presentationPinnedToolNames?.has(name) === true;
-				if (tool && commandTransportActive && !explicitlyRequested && isMountableAsToolCommand(tool))
+				if (tool && commandTransportActive && !explicitlyRequested && isMountableAsToolCommand(tool, keepTopLevel))
 					mountedNames.push(name);
 				else topLevelToolNames.push(name);
 			}
@@ -6113,7 +6130,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 						toolSession.toolCommands !== undefined &&
 						commandHostAvailable() &&
 						enabled.includes("bash") &&
-						isMountableAsToolCommand(liveTool);
+						isMountableAsToolCommand(liveTool, new Set(cfgToolsCommandKeepTopLevel.get(settings)));
 					const nextMounted = shouldMount
 						? mounted.includes(name)
 							? mounted

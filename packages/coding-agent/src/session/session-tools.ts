@@ -104,6 +104,7 @@ import {
 	cfgToolsApproval,
 	cfgToolsApprovalMode,
 	cfgToolsCommandDocs,
+	cfgToolsCommandKeepTopLevel,
 	cfgToolsCommandInline,
 	cfgToolsCommandNotices,
 } from "../tools/settings";
@@ -548,6 +549,8 @@ export class SessionTools {
 	#evalBoundNames = new Set<string>();
 	/** Enabled mountable tools presented top-level only because `bash`, the command transport, is not enabled. */
 	#transportDemotedNames = new Set<string>();
+	/** Mountable tools kept top-level by `tools.commandKeepTopLevel` as of the last presentation apply. */
+	#keepTopLevelOnlyNames: Set<string>;
 	#bindsMcpToEval: SessionToolsOptions["bindsMcpToEval"];
 	/**
 	 * Tool command names the current base system prompt renders in its catalog
@@ -655,6 +658,12 @@ export class SessionTools {
 			throw new Error("tool command state must reference the canonical session tool map");
 		}
 		if (this.#toolCommands) this.#toolCommands.decorateExecution = tool => this.#wrapToolForAcpPermission(tool);
+		const keepTopLevel = new Set(cfgToolsCommandKeepTopLevel.get(this.#host.settings));
+		this.#keepTopLevelOnlyNames = new Set(
+			[...this.#toolRegistry]
+				.filter(([, tool]) => isMountableAsToolCommand(tool) && !isMountableAsToolCommand(tool, keepTopLevel))
+				.map(([name]) => name),
+		);
 		this.#setActiveToolNames = options.setActiveToolNames;
 		this.#baseSystemPrompt = options.baseSystemPrompt;
 		this.#systemPromptSources = options.systemPromptSources;
@@ -1755,9 +1764,13 @@ export class SessionTools {
 			this.#presentationPinnedToolNames?.has(name) === true || this.#runtimeSelectedToolNames?.has(name) === true;
 		// The setting, not a pin, decides MCP presentation: eval namespaces replace
 		// both surfaces whenever `eval` (essential, so never mounted) is selected.
+		// A `tools.commandKeepTopLevel` name stays top-level, so it is never eval-bound.
+		const keepTopLevel = new Set(cfgToolsCommandKeepTopLevel.get(this.#host.settings));
 		const evalBound = new Set(
 			this.#bindsMcpToEval?.() === true && selectedTools.some(({ name }) => name === "eval")
-				? selectedTools.filter(({ tool }) => isEvalNamespaceTool(tool)).map(({ name }) => name)
+				? selectedTools
+						.filter(({ name, tool }) => isEvalNamespaceTool(tool) && !keepTopLevel.has(name))
+						.map(({ name }) => name)
 				: [],
 		);
 		const mountEligible = selectedTools.filter(
@@ -1765,10 +1778,15 @@ export class SessionTools {
 				this.#toolCommands !== undefined &&
 				!evalBound.has(name) &&
 				!isPresentationPinned(name) &&
-				isMountableAsToolCommand(tool),
+				isMountableAsToolCommand(tool, keepTopLevel),
 		);
 		const mountNames = new Set(commandTransportActive ? mountEligible.map(({ name }) => name) : []);
 		const transportDemotedNames = new Set(commandTransportActive ? [] : mountEligible.map(({ name }) => name));
+		const keepTopLevelOnlyNames = new Set(
+			selectedTools
+				.filter(({ tool }) => isMountableAsToolCommand(tool) && !isMountableAsToolCommand(tool, keepTopLevel))
+				.map(({ name }) => name),
+		);
 		const tools: AgentTool[] = [];
 		const validToolNames: string[] = [];
 		for (const { name, tool } of selectedTools) {
@@ -1791,9 +1809,11 @@ export class SessionTools {
 		const previousEnabledToolNames = this.#enabledToolNames;
 		const previousEvalBoundNames = this.#evalBoundNames;
 		const previousTransportDemotedNames = this.#transportDemotedNames;
+		const previousKeepTopLevelOnlyNames = this.#keepTopLevelOnlyNames;
 		this.#enabledToolNames = new Set([...validToolNames, ...mountNames, ...evalBound]);
 		this.#evalBoundNames = evalBound;
 		this.#transportDemotedNames = transportDemotedNames;
+		this.#keepTopLevelOnlyNames = keepTopLevelOnlyNames;
 		this.#setMountedNames(mountNames);
 		this.#setActiveToolNames?.(validToolNames);
 
@@ -1876,6 +1896,7 @@ export class SessionTools {
 			this.#enabledToolNames = previousEnabledToolNames;
 			this.#evalBoundNames = previousEvalBoundNames;
 			this.#transportDemotedNames = previousTransportDemotedNames;
+			this.#keepTopLevelOnlyNames = previousKeepTopLevelOnlyNames;
 			throw error;
 		}
 
@@ -1885,6 +1906,7 @@ export class SessionTools {
 			this.#enabledToolNames = previousEnabledToolNames;
 			this.#evalBoundNames = previousEvalBoundNames;
 			this.#transportDemotedNames = previousTransportDemotedNames;
+			this.#keepTopLevelOnlyNames = previousKeepTopLevelOnlyNames;
 			return;
 		}
 
@@ -2780,6 +2802,7 @@ export class SessionTools {
 		mountedToolNames: string[],
 		forcePromptRefresh = false,
 		signal?: AbortSignal,
+		keepTopLevelOnlyNames: readonly string[] = [],
 	): Promise<void> {
 		return this.runToolRegistryMutation(async () => {
 			await this.#applyToolPresentation(
@@ -2787,6 +2810,7 @@ export class SessionTools {
 				new Set(normalizeToolNames(mountedToolNames)),
 				forcePromptRefresh,
 				signal,
+				keepTopLevelOnlyNames,
 			);
 		}, signal);
 	}
@@ -2796,6 +2820,7 @@ export class SessionTools {
 		nonMCPToolNames: string[],
 		nonMCPMountedToolNames: string[],
 		registeredToolNames: readonly string[],
+		keepTopLevelOnlyNames: readonly string[] = [],
 	): Promise<void> {
 		return this.runToolRegistryMutation(async () => {
 			const registered = new Set(registeredToolNames);
@@ -2810,8 +2835,18 @@ export class SessionTools {
 					...currentMountedMCPToolNames,
 					...this.getMountedToolCommandNames().filter(isLateNonBuiltIn),
 				],
+				false,
+				undefined,
+				keepTopLevelOnlyNames,
 			);
 		});
+	}
+
+	/** Names top-level only because of `tools.commandKeepTopLevel`; a deliberately pinned name is not one. */
+	getKeepTopLevelOnlyToolNames(): string[] {
+		return [...this.#keepTopLevelOnlyNames].filter(
+			name => !this.#presentationPinnedToolNames?.has(name) && !this.#runtimeSelectedToolNames?.has(name),
+		);
 	}
 
 	/**
@@ -2825,10 +2860,20 @@ export class SessionTools {
 		mounted: ReadonlySet<string>,
 		forcePromptRefresh = false,
 		signal?: AbortSignal,
+		snapshotKeepTopLevelOnlyNames: readonly string[] = [],
 	): Promise<void> {
 		const previousRuntimeSelectedToolNames = this.#runtimeSelectedToolNames;
+		const liveKeepTopLevel = new Set(cfgToolsCommandKeepTopLevel.get(this.#host.settings));
 		this.#runtimeSelectedToolNames = new Set(
-			normalized.filter(name => !mounted.has(name) && !this.#transportDemotedNames.has(name)),
+			normalized.filter(
+				name =>
+					!mounted.has(name) &&
+					!this.#transportDemotedNames.has(name) &&
+					// A pin the tool already held survives a reselect that precedes the reconcile after a setting change.
+					(!this.#keepTopLevelOnlyNames.has(name) || previousRuntimeSelectedToolNames?.has(name) === true) &&
+					(!liveKeepTopLevel.has(name) || previousRuntimeSelectedToolNames?.has(name) === true) &&
+					!snapshotKeepTopLevelOnlyNames.includes(name),
+			),
 		);
 		try {
 			await this.#applyActiveToolsByName(normalized, forcePromptRefresh, signal);
