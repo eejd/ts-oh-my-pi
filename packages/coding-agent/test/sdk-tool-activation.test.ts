@@ -1344,6 +1344,19 @@ describe("createAgentSession defaultInactive tool activation", () => {
 		expect(session.getActiveToolNames()).not.toContain(name);
 	});
 
+	it("seeds the keep-only set at creation for a configured tool", async () => {
+		const name = "mcp__codegraph_explore";
+		const settings = Settings.isolated();
+		cfgToolsCommands.set(settings, true);
+		cfgToolsCommandKeepTopLevel.set(settings, [name]);
+		grantAuth("openai");
+		const session = await open({
+			settings,
+			customTools: [mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })],
+		});
+		expect(session.getKeepTopLevelOnlyToolNames()).toEqual([name]);
+	});
+
 	it("keeps a kept tool unpinned on the first apply after startup", async () => {
 		const name = "mcp__codegraph_explore";
 		const settings = Settings.isolated();
