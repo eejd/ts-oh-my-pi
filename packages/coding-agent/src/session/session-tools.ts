@@ -550,7 +550,7 @@ export class SessionTools {
 	/** Enabled mountable tools presented top-level only because `bash`, the command transport, is not enabled. */
 	#transportDemotedNames = new Set<string>();
 	/** Mountable tools kept top-level by `tools.commandKeepTopLevel` as of the last presentation apply. */
-	#keepTopLevelOnlyNames = new Set<string>();
+	#keepTopLevelOnlyNames: Set<string>;
 	#bindsMcpToEval: SessionToolsOptions["bindsMcpToEval"];
 	/**
 	 * Tool command names the current base system prompt renders in its catalog
@@ -658,6 +658,12 @@ export class SessionTools {
 			throw new Error("tool command state must reference the canonical session tool map");
 		}
 		if (this.#toolCommands) this.#toolCommands.decorateExecution = tool => this.#wrapToolForAcpPermission(tool);
+		const keepTopLevel = new Set(cfgToolsCommandKeepTopLevel.get(this.#host.settings));
+		this.#keepTopLevelOnlyNames = new Set(
+			[...this.#toolRegistry]
+				.filter(([, tool]) => isMountableAsToolCommand(tool) && !isMountableAsToolCommand(tool, keepTopLevel))
+				.map(([name]) => name),
+		);
 		this.#setActiveToolNames = options.setActiveToolNames;
 		this.#baseSystemPrompt = options.baseSystemPrompt;
 		this.#systemPromptSources = options.systemPromptSources;
@@ -2855,12 +2861,14 @@ export class SessionTools {
 		snapshotKeepTopLevelOnlyNames: readonly string[] = [],
 	): Promise<void> {
 		const previousRuntimeSelectedToolNames = this.#runtimeSelectedToolNames;
+		const liveKeepTopLevel = new Set(cfgToolsCommandKeepTopLevel.get(this.#host.settings));
 		this.#runtimeSelectedToolNames = new Set(
 			normalized.filter(
 				name =>
 					!mounted.has(name) &&
 					!this.#transportDemotedNames.has(name) &&
 					!this.#keepTopLevelOnlyNames.has(name) &&
+					!liveKeepTopLevel.has(name) &&
 					!snapshotKeepTopLevelOnlyNames.includes(name),
 			),
 		);

@@ -1342,6 +1342,59 @@ describe("createAgentSession defaultInactive tool activation", () => {
 		expect(session.getActiveToolNames()).not.toContain(name);
 	});
 
+	it("keeps a kept tool unpinned on the first apply after startup", async () => {
+		const name = "mcp__codegraph_explore";
+		const settings = Settings.isolated();
+		cfgToolsCommands.set(settings, true);
+		cfgToolsCommandKeepTopLevel.set(settings, [name]);
+		grantAuth("openai");
+		const session = await open({ settings });
+		await session.refreshMCPTools([mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })]);
+		await session.setActiveToolsByName(["bash", name]);
+		expect(session.getActiveToolNames()).toContain(name);
+
+		cfgToolsCommandKeepTopLevel.set(settings, []);
+		await session.reconcileBuiltinTools();
+		expect(session.getActiveToolNames()).not.toContain(name);
+		expect(session.getMountedToolCommandNames()).toContain(name);
+	});
+
+	it("keeps a kept tool unpinned when it is registered after startup", async () => {
+		const name = "mcp__codegraph_explore";
+		const settings = Settings.isolated();
+		cfgToolsCommands.set(settings, true);
+		cfgToolsCommandKeepTopLevel.set(settings, [name]);
+		grantAuth("openai");
+		const session = await open({ settings });
+		await session.setActiveToolsByName(["bash"]);
+		await session.refreshMCPTools([mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })]);
+		expect(session.getActiveToolNames()).toContain(name);
+
+		cfgToolsCommandKeepTopLevel.set(settings, []);
+		await session.reconcileBuiltinTools();
+		expect(session.getActiveToolNames()).not.toContain(name);
+		expect(session.getMountedToolCommandNames()).toContain(name);
+	});
+
+	it("keeps a kept tool unpinned when it is deselected and reselected", async () => {
+		const name = "mcp__codegraph_explore";
+		const settings = Settings.isolated();
+		cfgToolsCommands.set(settings, true);
+		cfgToolsCommandKeepTopLevel.set(settings, [name]);
+		grantAuth("openai");
+		const session = await open({ settings });
+		await session.refreshMCPTools([mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })]);
+		await session.setActiveToolsByName(["bash", name]);
+		await session.setActiveToolsByName(["bash"]);
+		await session.setActiveToolsByName(["bash", name]);
+		expect(session.getActiveToolNames()).toContain(name);
+
+		cfgToolsCommandKeepTopLevel.set(settings, []);
+		await session.reconcileBuiltinTools();
+		expect(session.getActiveToolNames()).not.toContain(name);
+		expect(session.getMountedToolCommandNames()).toContain(name);
+	});
+
 	it("keeps a configured MCP tool top-level while other MCP tools become eval namespaces", async () => {
 		const kept = "mcp__codegraph_explore";
 		const bound = "mcp__codegraph_status";
