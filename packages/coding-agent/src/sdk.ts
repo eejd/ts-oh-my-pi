@@ -429,6 +429,8 @@ import {
 	cfgToolsIntentTracing,
 	cfgToolsMaxTimeout,
 	cfgToolsCommands,
+	cfgToolsCommandKeepTopLevel,
+	cfgToolsLookupGuidance,
 	cfgToolsCommandDocs,
 	cfgToolsCommandInline,
 	cfgSessionToolGates,
@@ -1404,6 +1406,8 @@ export interface BuildSystemPromptOptions {
 	securityEnabled?: boolean;
 	/** Eval preludes to advertise; each contributes its `guidance` block. Default: none. */
 	evalPreludes?: readonly Pick<EvalPreludeDefinition, "name" | "guidance">[];
+	/** Lookup guidance for the stock system prompt. Default: "default". */
+	lookupGuidance?: "codegraph-first" | "default";
 }
 
 /**
@@ -1432,6 +1436,7 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 		includeWorkspaceTree: options.includeWorkspaceTree,
 		securityEnabled: options.securityEnabled,
 		evalPreludes: options.evalPreludes,
+		lookupGuidance: options.lookupGuidance,
 		toolNames,
 		tools: promptTools,
 	});
@@ -4845,6 +4850,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				toolCommandDocs: toolCommandPromptDocs
 					? renderToolCommandPromptDocs(toolCommandPromptDocs, routedCatalogNames)
 					: "",
+				lookupGuidance: cfgToolsLookupGuidance.get(settings),
 				resolvedCustomPrompt: options.customSystemPrompt,
 				systemPromptTemplate: options.systemPromptTemplate,
 				modelSystemPromptTemplates: systemPromptTemplatePatterns.get(settings),
@@ -5035,12 +5041,13 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		const commandTransportActive =
 			toolSession.toolCommands !== undefined && commandHostAvailable() && initialToolNames.includes("bash");
 		if (toolSession.toolCommands) {
+			const keepTopLevel = new Set(cfgToolsCommandKeepTopLevel.get(settings));
 			const topLevelToolNames: string[] = [];
 			const mountedNames: string[] = [];
 			for (const name of initialToolNames) {
 				const tool = toolRegistry.get(name);
 				const explicitlyRequested = presentationPinnedToolNames?.has(name) === true;
-				if (tool && commandTransportActive && !explicitlyRequested && isMountableAsToolCommand(tool))
+				if (tool && commandTransportActive && !explicitlyRequested && isMountableAsToolCommand(tool, keepTopLevel))
 					mountedNames.push(name);
 				else topLevelToolNames.push(name);
 			}
@@ -6113,7 +6120,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 						toolSession.toolCommands !== undefined &&
 						commandHostAvailable() &&
 						enabled.includes("bash") &&
-						isMountableAsToolCommand(liveTool);
+						isMountableAsToolCommand(liveTool, new Set(cfgToolsCommandKeepTopLevel.get(settings)));
 					const nextMounted = shouldMount
 						? mounted.includes(name)
 							? mounted

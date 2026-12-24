@@ -75,6 +75,7 @@ import {
 	cfgToolsIntentTracing,
 	cfgToolsCommandDocs,
 	cfgToolsCommandInline,
+	cfgToolsLookupGuidance,
 	cfgVaultEnabled,
 } from "./tools/settings";
 
@@ -93,6 +94,7 @@ export const cfgSystemPromptInputs = combine({
 	intentTracing: cfgToolsIntentTracing,
 	toolCommandDocs: cfgToolsCommandDocs,
 	toolCommandInline: cfgToolsCommandInline,
+	lookupGuidance: cfgToolsLookupGuidance,
 	vaultEnabled: cfgVaultEnabled,
 	outEnabled: cfgOutEnabled,
 	crossInstanceAgents: cfgTaskCrossInstance,
@@ -639,6 +641,8 @@ export interface BuildSystemPromptOptions {
 	mountedCommands?: Array<{ name: string; summary: string; dynamic?: boolean }>;
 	/** Inlined `--help` sections and the one-line catalog for mounted commands. */
 	toolCommandDocs?: string;
+	/** Lookup guidance: `codegraph-first` replaces the stock LSP sentence with the index-first sentence. Default: "default". */
+	lookupGuidance?: "codegraph-first" | "default";
 	/** Whether Auto-QA grievance reporting is enabled; renders the `report_issue` note. */
 	autoQaEnabled?: boolean;
 	/** ovnfs command when its binary is found (`ovnfsCommand`); renders the separate-checkout guidance. */
@@ -769,6 +773,7 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 		encourageEdits = true,
 		mountedCommands = [],
 		toolCommandDocs = "",
+		lookupGuidance = "default",
 		autoQaEnabled = false,
 		ovnfs,
 		subagent = false,
@@ -1162,6 +1167,7 @@ export async function buildSystemPrompt(options: BuildSystemPromptOptions = {}):
 		mountedCommands,
 		hasDynamicToolCommands: mountedCommands.some(mounted => mounted.dynamic === true),
 		toolCommandDocs,
+		lookupGuidance,
 		autoQaEnabled,
 		// The guidance pastes it into shell commands: always single-quoted, so no path character splits or expands it.
 		ovnfs: ovnfs && quotePosixArgument(ovnfs),

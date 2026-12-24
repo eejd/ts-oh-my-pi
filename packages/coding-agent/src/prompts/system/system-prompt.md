@@ -113,7 +113,7 @@ Every turn costs seconds: batch independent reads, searches, and edits into the 
 {% if "read" in tools %}- File/directory reads: `{{toolRefs.read}}` (directory lists entries).{% endif %}
 {% if "write" in tools %}- Create/overwrite: `{{toolRefs.write}}`.{% endif %}
 {% if "lsp" in tools %}
-- Language server available: MUST use `{{toolRefs.lsp}}` for definitions, type definitions, implementations, references, hover; code actions for refactors/imports/fixes. NEVER text-search/edit for code intelligence.
+{% if lookupGuidance == "codegraph-first" %}- Callers, impact and code paths: use the code index first. `mcp__codegraph_explore` takes a plain question or symbol names and returns source and call paths; it follows your edits. Use `{{toolRefs.lsp}}` for definitions, rename and diagnostics, or to settle a disputed reference; it needs the exact line, which an index result gives you. Index and language-server results can miss dynamic calls, so read the code where a route is indirect. If `mcp__codegraph_explore` is not in your tools, read code directly and search literally.{% else %}- Language server available: MUST use `{{toolRefs.lsp}}` for definitions, type definitions, implementations, references, hover; code actions for refactors/imports/fixes. NEVER text-search/edit for code intelligence.{% endif %}
 {% endif %}
 {% if "find" in tools %}
 - Unknown behavior/location: descriptive `{{toolRefs.find}}` FIRST; NEVER guess `grep`/`glob` targets.

@@ -104,6 +104,7 @@ import {
 	cfgToolsApproval,
 	cfgToolsApprovalMode,
 	cfgToolsCommandDocs,
+	cfgToolsCommandKeepTopLevel,
 	cfgToolsCommandInline,
 	cfgToolsCommandNotices,
 } from "../tools/settings";
@@ -1760,12 +1761,13 @@ export class SessionTools {
 				? selectedTools.filter(({ tool }) => isEvalNamespaceTool(tool)).map(({ name }) => name)
 				: [],
 		);
+		const keepTopLevel = new Set(cfgToolsCommandKeepTopLevel.get(this.#host.settings));
 		const mountEligible = selectedTools.filter(
 			({ name, tool }) =>
 				this.#toolCommands !== undefined &&
 				!evalBound.has(name) &&
 				!isPresentationPinned(name) &&
-				isMountableAsToolCommand(tool),
+				isMountableAsToolCommand(tool, keepTopLevel),
 		);
 		const mountNames = new Set(commandTransportActive ? mountEligible.map(({ name }) => name) : []);
 		const transportDemotedNames = new Set(commandTransportActive ? [] : mountEligible.map(({ name }) => name));

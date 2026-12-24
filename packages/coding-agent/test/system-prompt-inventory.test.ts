@@ -295,6 +295,23 @@ describe("system prompt tool inventory", () => {
 		expect(text).toContain("MUST run `lsp` references first");
 	});
 
+	it("points at the code index first only under codegraph-first", async () => {
+		const base = {
+			toolNames: ["read", "bash"],
+			tools: TOOLS,
+			mountedCommands: [{ name: "lsp", summary: "Language server." }],
+		};
+		const stock = await prompt(base);
+		expect(stock.text).toContain("Language server available");
+		expect(stock.text).not.toContain("use the code index first");
+		expect((await prompt({ ...base, lookupGuidance: "default" })).text).toBe(stock.text);
+
+		const indexed = await prompt({ ...base, lookupGuidance: "codegraph-first" });
+		expect(indexed.text).toContain("use the code index first");
+		expect(indexed.text).toContain("mcp__codegraph_explore");
+		expect(indexed.text).not.toContain("Language server available");
+	});
+
 	it.each([
 		{ toolNames: ["bash"], mountedCommands: [], expected: null },
 		{ toolNames: ["edit"], mountedCommands: [], expected: "`apply_patch`" },

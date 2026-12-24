@@ -85,13 +85,21 @@ export function isToolCommandName(name: string): boolean {
 /**
  * Whether an enabled tool is presented as a bash command (rather than
  * top-level) while the command transport is active. Discoverable tools mount
- * unless they are pinned top-level by {@link TOOL_COMMAND_KEEP_TOP_LEVEL},
- * carry the transport itself ({@link TOOL_COMMAND_TRANSPORT_TOOLS}), or have
- * a name the shell cannot run as a session command; essential tools never do.
- * The caller gates this on the transport being active.
+ * unless they are pinned top-level by {@link TOOL_COMMAND_KEEP_TOP_LEVEL} or by
+ * `keepTopLevel` (the `tools.commandKeepTopLevel` setting), carry the transport
+ * itself ({@link TOOL_COMMAND_TRANSPORT_TOOLS}), or have a name the shell cannot
+ * run as a session command; essential tools never do. The caller gates this on
+ * the transport being active.
  */
-export function isMountableAsToolCommand(tool: { name: string; loadMode?: ToolLoadMode }): boolean {
-	if (Object.hasOwn(TOOL_COMMAND_TRANSPORT_TOOLS, tool.name) || Object.hasOwn(TOOL_COMMAND_KEEP_TOP_LEVEL, tool.name))
+export function isMountableAsToolCommand(
+	tool: { name: string; loadMode?: ToolLoadMode },
+	keepTopLevel?: ReadonlySet<string>,
+): boolean {
+	if (
+		Object.hasOwn(TOOL_COMMAND_TRANSPORT_TOOLS, tool.name) ||
+		Object.hasOwn(TOOL_COMMAND_KEEP_TOP_LEVEL, tool.name) ||
+		keepTopLevel?.has(tool.name) === true
+	)
 		return false;
 	return tool.loadMode === "discoverable" && isToolCommandName(tool.name);
 }

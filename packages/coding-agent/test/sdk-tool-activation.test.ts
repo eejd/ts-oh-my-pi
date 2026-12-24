@@ -1263,6 +1263,21 @@ describe("createAgentSession defaultInactive tool activation", () => {
 		expect(fs.readFileSync(target, "utf8")).toBe("alpha\nbeta\n");
 	});
 
+	it("keeps a configured tool top-level and dispatchable", async () => {
+		const name = "mcp__codegraph_explore";
+		const settings = Settings.isolated({ "tools.commandKeepTopLevel": [name] });
+		cfgToolsCommands.set(settings, true);
+		grantAuth("openai");
+		const session = await open({ settings });
+		await session.refreshMCPTools([mcpDef(name, "codegraph", "codegraph_explore", { loadMode: "discoverable" })]);
+		expect(session.getActiveToolNames()).toContain(name);
+		expect(session.getMountedToolCommandNames()).not.toContain(name);
+
+		const result = await runToolCall(session, name, {});
+		expect(result?.isError).toBeFalsy();
+		expect(JSON.stringify(result?.content)).toContain(name);
+	});
+
 	it("routes a Claude Code MCP spelling when no toolCommands state exists", async () => {
 		// `session.toolCommands` exists only when `tools.commands` is on, so alias recovery cannot live
 		// in the mounted command resolver alone.
