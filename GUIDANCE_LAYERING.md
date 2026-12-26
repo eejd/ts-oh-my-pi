@@ -8,7 +8,7 @@
 |---|---|---|
 | `AGENTS.md`, user and project | yes | no; dropped by file name |
 | `RULES.md`, user and nearest project | yes | yes, inherited from the parent |
-| Role definition | no | yes |
+| Role definition | no, unless started with `--agent` | yes |
 | `task.context` and `task` | writes them | yes |
 
 - A rule file with frontmatter `agents: [main]` applies to the main agent only.
@@ -19,7 +19,7 @@
 
 - [can1357/oh-my-pi#233](https://github.com/can1357/oh-my-pi/issues/233) asked for a per-role opt-out because of noise and conflicts.
 - [`d8d9a89d58`](https://github.com/can1357/oh-my-pi/commit/d8d9a89d58934e3de1b919c28da7518d703dafa0) always drops it instead, so the task prompt does not have to be right for two cases. Parents also tend to repeat the information.
-- [can1357/oh-my-pi#15731](https://github.com/can1357/oh-my-pi/issues/15731) records the cost: a user's prohibition silently missed subagents.
+- [can1357/oh-my-pi#15731](https://github.com/can1357/oh-my-pi/issues/15731) records the cost: personal policy such as "never merge repo X" silently misses subagents. It was closed as intended, with the advice to use `RULES.md`.
 
 ## Planned change, not started
 
